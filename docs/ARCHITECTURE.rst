@@ -146,6 +146,10 @@ Two mixins fold onto ``OverFlowGraph``:
   routing weight is precomputed as an edge attribute (fast string weight);
   ``capacity_weighted=False`` (default) reproduces the historical hop-only
   behaviour bit-identically, ``True`` enables capacity-weighted routing.
+  ``single_reconnection_paths=True`` (opt-in, default ``False``) re-routes a
+  path cut by several open lines through one open line at a time over lines in
+  service, within the same length budget, so each kept line closes a loop on
+  its own; a path none of whose lines can be re-routed is kept as is.
 * :class:`~alphaDeesp.core.graphs.graph_consolidation.GraphConsolidationMixin` —
   disambiguates the raw graph (recolouring / reversing edges) so the structured
   analysis is stable.

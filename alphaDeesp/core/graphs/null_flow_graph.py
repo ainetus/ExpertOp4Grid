@@ -57,6 +57,7 @@ class NullFlowGraphMixin:
         non_connected_lines: List[Any],
         non_reconnectable_lines: List[Any] = [],
         capacity_weighted: bool = False,
+        single_reconnection_paths: bool = False,
     ) -> None:
         """Apply null-flow logic for all four target-path strategies.
 
@@ -65,6 +66,11 @@ class NullFlowGraphMixin:
         "bless" mode: hop-cost-only routing, bit-identical to the historical
         behaviour. ``True`` is the capacity-weighted "fix" mode; downstream
         callers (e.g. the recommender) opt into it here.
+
+        ``single_reconnection_paths`` re-routes a path crossing several open
+        lines through one of them at a time when lines in service allow it —
+        see :meth:`_reroute_multi_open_paths`. ``False`` (default) keeps the
+        historical paths bit-identical.
         """
         non_connected_lines = self._setup_null_flow_styles(non_connected_lines, non_reconnectable_lines)
 
@@ -76,7 +82,8 @@ class NullFlowGraphMixin:
                 target_path=target_path,
                 _skip_style_setup=True,
                 _structural_info=structural_info,
-                capacity_weighted=capacity_weighted)
+                capacity_weighted=capacity_weighted,
+                single_reconnection_paths=single_reconnection_paths)
 
     def add_relevant_null_flow_lines(
         self,
@@ -89,11 +96,13 @@ class NullFlowGraphMixin:
         _skip_style_setup: bool = False,
         _structural_info: Optional[Dict[str, Any]] = None,
         capacity_weighted: bool = False,
+        single_reconnection_paths: bool = False,
     ) -> None:
         """Make null-flow edges bidirectional and recolour relevant ones.
 
         ``capacity_weighted`` is forwarded to the path search — see
         :meth:`_compute_sssp_paths` (issue #1 "bless or fix").
+        ``single_reconnection_paths`` is forwarded to :meth:`detect_edges_to_keep`.
         """
         if not _skip_style_setup:
             non_connected_lines = self._setup_null_flow_styles(
@@ -123,6 +132,7 @@ class NullFlowGraphMixin:
             depth_reconnectable_edges_search,
             max_null_flow_path_length,
             capacity_weighted,
+            single_reconnection_paths,
         )
 
         self._apply_null_flow_recoloring(
@@ -211,6 +221,7 @@ class NullFlowGraphMixin:
         depth_reconnectable_edges_search: int,
         max_null_flow_path_length: int,
         capacity_weighted: bool = False,
+        single_reconnection_paths: bool = False,
     ) -> Tuple[Set[Any], Set[Any]]:
         """Per-component dispatch to detect_edges_to_keep for the chosen strategy."""
         node_red_paths = structural_info["node_red_paths"]
@@ -226,7 +237,8 @@ class NullFlowGraphMixin:
                 edges_non_connected_lines, edges_non_reconnectable_lines,
                 depth_edges_search=depth_reconnectable_edges_search,
                 max_null_flow_path_length=max_null_flow_path_length,
-                capacity_weighted=capacity_weighted)
+                capacity_weighted=capacity_weighted,
+                single_reconnection_paths=single_reconnection_paths)
             edges_to_keep.update(keep)
             edges_non_reconnectable.update(non_rec)
 
@@ -331,8 +343,14 @@ class NullFlowGraphMixin:
         depth_edges_search: int = 2,
         max_null_flow_path_length: int = 7,
         capacity_weighted: bool = False,
+        single_reconnection_paths: bool = False,
     ) -> Tuple[Set[Any], Set[Any]]:
-        """Detect edges of interest on short paths between source and target nodes."""
+        """Detect edges of interest on short paths between source and target nodes.
+
+        ``single_reconnection_paths`` re-routes the paths that cross several
+        open lines before they are classified — see
+        :meth:`_reroute_multi_open_paths`.
+        """
         prepared = self._prepare_detect_edges_inputs(
             g_c, source_nodes, target_nodes, edges_of_interest,
             non_reconnectable_edges, depth_edges_search)
@@ -343,6 +361,9 @@ class NullFlowGraphMixin:
             g_c, prepared, edges_of_interest, capacity_weighted=capacity_weighted)
         paths_of_interest = self._collect_paths_of_interest(
             g_c, prepared, sssp_paths_cache, max_null_flow_path_length)
+        if single_reconnection_paths:
+            paths_of_interest = self._reroute_multi_open_paths(
+                g_c, prepared, paths_of_interest, max_null_flow_path_length)
         return self._classify_paths_by_reconnectability(prepared, paths_of_interest)
 
     def _prepare_detect_edges_inputs(
@@ -566,6 +587,142 @@ class NullFlowGraphMixin:
 
         paths_of_interest.sort(key=len)
         return paths_of_interest
+
+    def _reroute_multi_open_paths(
+        self,
+        g_c: nx.MultiDiGraph,
+        prepared: Dict[str, Any],
+        paths_of_interest: List[Any],
+        max_null_flow_path_length: int,
+    ) -> List[Any]:
+        """Re-route the paths cut by several open lines through one at a time.
+
+        The search keeps one path per (source, target) pair and an open line
+        costs a hop like any other, so a path can cross two open lines where
+        lines in service close the same loop around one of them a hop further.
+        Reconnecting either line alone then completes no loop along that path,
+        and the in-service detour stays out of the coloured graph. For each
+        reconnectable open line cutting such a path, the shortest path between
+        the same source and target through that line and lines in service only
+        (at most ``max_null_flow_path_length`` nodes) replaces it. A path none
+        of whose lines can be re-routed is kept: its open lines only close a
+        loop together.
+
+        Paths are then ordered by the number of open lines cutting them, then
+        by length, so that the greedy dedupe of
+        :meth:`_classify_paths_by_reconnectability` gives each line to a
+        single-reconnection path first. An open line is one passed as
+        non-connected or non-reconnectable; it does not cut a path where a line
+        in service runs between the same two nodes.
+        """
+        gc_edge_names = prepared["g_c_edge_names_dict"]
+        open_names = (
+            prepared["edge_names_of_interest"] | prepared["non_reconnectable_edges_names"]
+        )
+
+        def has_closed_line(u: Any, v: Any) -> bool:
+            return any(
+                g_c.has_edge(a, b)
+                and any(d.get("name") not in open_names for d in g_c[a][b].values())
+                for a, b in ((u, v), (v, u))
+            )
+
+        def cutting_lines(path: List[Any]) -> Set[str]:
+            return {
+                gc_edge_names[edge] for edge in path
+                if gc_edge_names[edge] in open_names and not has_closed_line(edge[0], edge[1])
+            }
+
+        rerouted: List[Any] = []
+        n_multi_open = n_rerouted = 0
+        for path in paths_of_interest:
+            cut = cutting_lines(path)
+            if len(cut) <= 1:
+                rerouted.append(path)
+                continue
+            n_multi_open += 1
+            single_paths = []
+            for edge in path:
+                if edge not in prepared["edges_of_interest_in_gc"] or gc_edge_names[edge] not in cut:
+                    continue
+                nodes = self._single_reconnection_path(
+                    g_c, path[0][0], path[-1][1], edge, open_names, max_null_flow_path_length)
+                if nodes is not None:
+                    single_paths.append(nodepath_to_edgepath(g_c, nodes, with_keys=True))
+            n_rerouted += len(single_paths)
+            rerouted.extend(single_paths or [path])
+
+        if n_multi_open:
+            logger.debug(
+                "Null-flow paths cut by several open lines: %d, single-reconnection "
+                "paths found for them: %d.", n_multi_open, n_rerouted)
+        rerouted.sort(key=lambda path: (len(cutting_lines(path)), len(path)))
+        return rerouted
+
+    @classmethod
+    def _single_reconnection_path(
+        cls,
+        g_c: nx.MultiDiGraph,
+        source: Any,
+        target: Any,
+        open_edge: Any,
+        open_names: Set[str],
+        max_nodes: int,
+    ) -> Optional[List[Any]]:
+        """Shortest node path source -> open_edge -> target, all other lines in service.
+
+        Tries both directions of the open line (its doubled copies make both
+        traversable) and keeps the shorter path, if one fits in ``max_nodes``.
+        """
+        best = None
+        for u, v in ((open_edge[0], open_edge[1]), (open_edge[1], open_edge[0])):
+            # source == v or target == u would pass through that node twice
+            if not g_c.has_edge(u, v) or v == source or u == target:
+                continue
+            left = cls._closed_line_path(g_c, source, u, open_names, {v}, max_nodes - 1)
+            if left is None:
+                continue
+            right = cls._closed_line_path(
+                g_c, v, target, open_names, set(left), max_nodes - len(left))
+            if right is not None and (best is None or len(left) + len(right) < len(best)):
+                best = left + right
+        return best
+
+    @staticmethod
+    def _closed_line_path(
+        g_c: nx.MultiDiGraph,
+        start: Any,
+        goal: Any,
+        open_names: Set[str],
+        forbidden: Set[Any],
+        max_nodes: int,
+    ) -> Optional[List[Any]]:
+        """Shortest directed path over lines in service, at most ``max_nodes`` nodes.
+
+        Breadth-first along ``g_c``'s edge directions (the same ones the
+        Dijkstra search follows), never through ``forbidden``.
+        """
+        if start == goal:
+            return [start]
+        previous = {start: None}
+        frontier = [start]
+        for _ in range(max_nodes - 1):
+            next_frontier = []
+            for node in frontier:
+                for neighbour, parallel_edges in g_c.succ[node].items():
+                    if neighbour in previous or neighbour in forbidden:
+                        continue
+                    if all(d.get("name") in open_names for d in parallel_edges.values()):
+                        continue
+                    previous[neighbour] = node
+                    if neighbour == goal:
+                        path = [goal]
+                        while previous[path[-1]] is not None:
+                            path.append(previous[path[-1]])
+                        return path[::-1]
+                    next_frontier.append(neighbour)
+            frontier = next_frontier
+        return None
 
     def _classify_paths_by_reconnectability(
         self,

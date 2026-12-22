@@ -6,7 +6,7 @@ trivial to unit-test in isolation.
 """
 
 import logging
-from typing import Any, Iterable, List, Optional, Union
+from typing import Any, Iterable, List, Optional, Tuple, Union
 
 import networkx as nx
 
@@ -46,12 +46,11 @@ def delete_color_edges(
     Returns a copy of a graph without edges of the given colour(s).
 
     A single colour (``"gray"``) or an iterable of colours
-    (``("gray", "dimgray")``) may be passed. Passing several colours at once
-    removes them in a *single* graph copy, which is markedly cheaper than
-    chaining calls (each chained call would copy the whole graph again).
-    The result is identical to removing the colours one after another: an
-    edge survives iff its colour is not in the requested set, and isolated
-    nodes are pruned once at the end.
+    (``("gray", "dimgray")``) may be passed. Only the edges that stay are
+    copied: without its gray edges, an overflow graph costs next to nothing.
+    Passing several colours at once reads the graph once, for the same result
+    as removing them one after another: an edge survives iff its colour is not
+    in the requested set, and isolated nodes are pruned once at the end.
 
     Parameters
     ----------
@@ -74,21 +73,59 @@ def delete_color_edges(
         the graph without edges for the targeted colour(s)
 
     """
+    return _build_without_colors(
+        _g, _g.nodes(data=True), _g.edges(keys=True, data=True), edge_color, keep_flags)
+
+
+def _build_without_colors(
+    like: nx.MultiDiGraph,
+    nodes: Iterable[Tuple[Any, Any]],
+    edges: Iterable[Tuple[Any, Any, Any, Any]],
+    edge_color: Union[str, Iterable[str]],
+    keep_flags: Iterable[str] = (),
+) -> nx.MultiDiGraph:
+    """The result of :func:`delete_color_edges` for these nodes and edges of a graph ``like`` it."""
     colors_to_delete = {edge_color} if isinstance(edge_color, str) else set(edge_color)
     flags = tuple(keep_flags)
-    g = _g.copy()
+    kept = []
+    n_deleted = 0
+    for edge in edges:
+        data = edge[3]
+        if data.get("color") in colors_to_delete and not any(is_flag_set(data.get(flag)) for flag in flags):
+            n_deleted += 1
+        else:
+            kept.append(edge)
 
-    target_edges = [
-        (u, v, idx)
-        for u, v, idx, data in g.edges(keys=True, data=True)
-        if data.get("color") in colors_to_delete
-        and not any(is_flag_set(data.get(flag)) for flag in flags)
-    ]
+    if n_deleted:  # a graph without any of these colours keeps its isolated nodes
+        connected = {node for edge in kept for node in edge[:2]}
+        nodes = [node for node in nodes if node[0] in connected]
 
-    if target_edges:
-        g.remove_edges_from(target_edges)
-        g.remove_nodes_from(list(nx.isolates(g)))
+    g = like.__class__()
+    g.graph.update(like.graph)
+    g.add_nodes_from(nodes)
+    g.add_edges_from(kept)
     return g
+
+
+class GraphSnapshot:
+    """A graph as it is now, to filter by edge colour later.
+
+    Only lists the nodes and edges, with a copy of their attributes: nothing
+    walks the snapshot, and ``g.copy()`` spends most of its time indexing the
+    neighbours of every node.
+    """
+
+    def __init__(self, g: nx.MultiDiGraph) -> None:
+        self._like = g.__class__()
+        self._like.graph.update(g.graph)
+        self._nodes = [(node, data.copy()) for node, data in g.nodes(data=True)]
+        self._edges = [
+            (u, v, key, data.copy()) for u, v, key, data in g.edges(keys=True, data=True)]
+
+    def without_colors(self, edge_color: Union[str, Iterable[str]]) -> nx.MultiDiGraph:
+        """:func:`delete_color_edges` on the graph as it was."""
+        return _build_without_colors(self._like, self._nodes, self._edges, edge_color)
+
 
 def nodepath_to_edgepath(G: Any, node_path: List[Any], with_keys: bool = False) -> List[Any]:
     """Convert a list of nodes into a list of edges for Graph/MultiGraph."""

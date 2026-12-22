@@ -382,6 +382,28 @@ class TestStructuredOverloadDistributionGraph:
         loops = [list(p) for p in sg.get_loops()["Path"].tolist()]
         assert ["A", "X", "D"] in loops
 
+    def test_gray_edges_are_not_copied(self, monkeypatch):
+        """Constrained path, loops and hubs copy the coloured edges only: the
+        gray ones are the rest of the grid, thousands of lines on a large one."""
+        g = _make_structured_overload_input()
+        for i in range(200):
+            g.add_edge(f"gray_{i}", f"gray_{i + 1}", color="gray", capacity=0., name=f"line_{i}")
+        added = []
+        add_edge = nx.MultiDiGraph.add_edge
+        monkeypatch.setattr(nx.MultiDiGraph, "add_edge", lambda self, u, v, *args, **attr: (
+            added.append((u, v)), add_edge(self, u, v, *args, **attr))[1])
+
+        sg = Structured_Overload_Distribution_Graph(g)
+        assert set(sg.get_hubs()) == {"A", "D"} and len(sg.get_loops()) == 1
+        assert added and not any(str(u).startswith("gray") for u, _ in added)
+
+    def test_a_node_with_the_overloaded_line_alone_is_no_hub(self):
+        g = nx.MultiDiGraph()
+        g.add_edge(1, 2, color="blue", capacity=-5., name="line_12")
+        g.add_edge(2, 3, color="black", capacity=-10., name="line_23", constrained=True)
+        g.add_edge(1, 4, color="coral", capacity=3., name="line_14")
+        assert Structured_Overload_Distribution_Graph(g).get_hubs() == [1]
+
 
 def _make_loopless_overload_input():
     """Constrained path with NO coral loop path -> ``red_loops`` is empty.

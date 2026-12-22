@@ -35,11 +35,26 @@ on a grid of 1,990 branches.
   run too; `html_from_svg_and_json` makes the page from an existing drawing.
 - **Unchanged.** Same graphs, to the order of their edges, and same drawings on
   28 contingencies over five grids; same recommendations from the analyses that
-  follow. Of two equally short null-flow paths, the one kept still depends on
-  the order of Python's sets, so on the process (`PYTHONHASHSEED`).
+  follow. These comparisons were made before the first fix below, with the order
+  of Python's sets fixed.
 
 ### Fixed
 
+- **Another graph from one run to the next.** The null-flow step now gives the
+  same graph in every process.
+  - **The problem.** To close a loop through an open line, the step keeps the
+    shortest path, and of two equally short ones the first it reads. It read the
+    ends of the paths from a set of names, and each Python process reads such a
+    set in an order of its own (`PYTHONHASHSEED`).
+  - **The case.** On an RTE grid of 2,499 branches, five of the six
+    contingencies tried gave 2 to 9 different graphs over 12 processes. On two
+    of them expert_op4grid_recommender then proposed other actions: in one run
+    out of two, to reconnect two transformers, which adds 12 to 16 points to
+    the overload. The 18 contingencies tried on four other grids never varied.
+  - **The change.** `detect_edges_to_keep` reads the ends by name: of two
+    equally short paths, it keeps the one whose source, then target, comes
+    first. Each choice is one the former code could make, and nothing changes
+    without such a tie.
 - **34-minute stall on a contingency with many loop paths.**
   `Structured_Overload_Distribution_Graph.get_dispatch_edges_nodes` now reads
   the loop paths in a single pass.

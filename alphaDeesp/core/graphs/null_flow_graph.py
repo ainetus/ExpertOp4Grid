@@ -458,6 +458,10 @@ class NullFlowGraphMixin:
     ) -> Tuple[Set[Any], Set[Any]]:
         """Detect edges of interest on short paths between source and target nodes.
 
+        The ends are read by name, whatever the order they are given in: it
+        decides between equally short paths (see
+        :meth:`_classify_paths_by_reconnectability`).
+
         ``single_reconnection_paths`` (default ``True``) re-routes the paths
         that cross several open lines before they are classified — see
         :meth:`_reroute_multi_open_paths`. ``loop_lines``, when given, is
@@ -552,8 +556,11 @@ class NullFlowGraphMixin:
         depth: int,
     ) -> Optional[Tuple[Any, ...]]:
         """Filter source/target nodes, build incident-interest map and BFS cache. None on early exit."""
-        source_in_gc = [s for s in source_nodes if s in g_c]
-        target_in_gc = [t for t in target_nodes if t in g_c]
+        # Of two equally short paths, the greedy dedupe keeps the first one read.
+        # The ends come as sets of names, which each Python process reads in an
+        # order of its own: read them by name, for the same graph every time.
+        source_in_gc = sorted((s for s in source_nodes if s in g_c), key=str)
+        target_in_gc = sorted((t for t in target_nodes if t in g_c), key=str)
         if not source_in_gc or not target_in_gc:
             return None
 
@@ -874,6 +881,9 @@ class NullFlowGraphMixin:
         loop_lines: Optional[Dict[str, Set[str]]] = None,
     ) -> Tuple[Set[Any], Set[Any]]:
         """Greedy dedupe: attribute each edge name to the first (shortest) path that uses it.
+
+        Equally short paths come by the name of their source, then of their
+        target (see :meth:`_preprocess_gc_nodes`).
 
         A path is kept when it brings a new open line. For each kept
         reconnectable path, ``loop_lines`` (when given, with the ``g_c`` the

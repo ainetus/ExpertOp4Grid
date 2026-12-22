@@ -1,7 +1,10 @@
 """Unit tests for :mod:`alphaDeesp.core.graphs.null_flow` and for the
 null-flow-line helpers on :class:`OverFlowGraph`."""
 
+import os
 import random
+import subprocess
+import sys
 
 import networkx as nx
 import pytest
@@ -375,6 +378,47 @@ class TestSearchArea:
                 "node_aval_constrained_path": ["B"]}
         edges, _ = self._run(NoCopyHost(), g, info, open_lines, [], _skip_style_setup=True)
         assert edges == list(g.edges(keys=True, data=True))
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Equally short paths: the same one is kept every time
+# ──────────────────────────────────────────────────────────────────────
+
+class TestEquallyShortPaths:
+    """The path read first is kept, and each Python process reads a set of
+    names in an order of its own: the ends must be read in a fixed one."""
+
+    @staticmethod
+    def _kept(lines, sources, targets):
+        g_c = nx.MultiDiGraph()
+        for u, v, name in lines:
+            g_c.add_edge(u, v, color="gray", capacity=0., name=name)
+        open_lines = {e for e in g_c.edges(keys=True) if g_c.edges[e]["name"] == "open"}
+        kept, _ = NullFlowHelperHost().detect_edges_to_keep(g_c, sources, targets, open_lines)
+        return {g_c.edges[e]["name"] for e in kept}
+
+    @pytest.mark.parametrize("ends", [["A1", "A2"], ["A2", "A1"]], ids=" then ".join)
+    def test_first_source_by_name(self, ends):
+        lines = [("A2", "M", "line_2"), ("A1", "M", "line_1"), ("M", "B", "open")]
+        assert self._kept(lines, ends, ["B"]) == {"line_1", "open"}
+
+    @pytest.mark.parametrize("ends", [["A1", "A2"], ["A2", "A1"]], ids=" then ".join)
+    def test_first_target_by_name(self, ends):
+        lines = [("B", "M", "open"), ("M", "A2", "line_2"), ("M", "A1", "line_1")]
+        assert self._kept(lines, ["B"], ends) == {"line_1", "open"}
+
+    def test_same_graphs_in_every_process(self):
+        script = ("from alphaDeesp.tests import test_null_flow as t\n"
+                  "for seed in range(10):\n"
+                  "    print(t.TestSearchArea._run(t.NullFlowHelperHost(), *t._meshed_graph(seed)))")
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+        processes = [
+            subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE,
+                             env={**env, "PYTHONHASHSEED": hash_seed})
+            for hash_seed in "123"]
+        graphs = [process.communicate()[0] for process in processes]
+        assert [process.returncode for process in processes] == [0, 0, 0]
+        assert graphs[0] and graphs[1:] == graphs[:-1]
 
 
 # ──────────────────────────────────────────────────────────────────────

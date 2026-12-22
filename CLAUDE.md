@@ -139,9 +139,13 @@ each search to the gray components holding an open line and an end of the paths,
 and there to the nodes within reach (half of `max_null_flow_path_length`, or
 `depth_reconnectable_edges_search`). That is exact only while the search counts
 hops: a new routing cost that breaks this, as `capacity_weighted` does, must
-pass `max_hops=None`. Keep one graph per gray component: splitting it further
-changes the order the end nodes are read in, hence the path kept among equals.
-`test_null_flow.py::TestSearchArea` compares with whole components.
+pass `max_hops=None`. `test_null_flow.py::TestSearchArea` compares with whole
+components.
+
+**Null-flow ties.** Of two equally short paths, the first one read is kept, and
+each Python process reads a set of names in an order of its own. So nothing that
+orders the paths may come from a set: `_preprocess_gc_nodes` reads their ends by
+name. `test_null_flow.py::TestEquallyShortPaths` compares three processes.
 
 **AlphaDeesp construction.** `AlphaDeesp(..., auto_run=True)` runs the ranking
 pipeline in the constructor (default, backwards-compatible). Pass

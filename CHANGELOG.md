@@ -1,6 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.5] - 2026-12-22
+
+Null-flow paths cut by several open lines are re-routed through one open line
+at a time (PR #82), so each reconnectable line drawn on a red loop closes that
+loop on its own. The option is on by default: `single_reconnection_paths=False`
+brings back the historical paths, and a graph where no path crosses two open
+lines gets the same colouring either way. 437 tests pass locally, without the
+modules that need grid2op.
 
 ### Added
 

@@ -1,4 +1,4 @@
-"""Tests for ``single_reconnection_paths`` in the null-flow path search.
+"""Tests for ``single_reconnection_paths`` (default ``True``) in the null-flow path search.
 
 The Dijkstra search keeps one path per (source, target) pair and an open line
 costs a hop like any other. On the graph below it threads the pocket P - Q6 -
@@ -43,30 +43,28 @@ def _kept_lines(lines, **kwargs):
 
 class TestSingleReconnectionPaths:
 
-    def test_default_keeps_the_shortest_path_through_both_open_lines(self):
-        kept = _kept_lines(POCKET + CORRIDOR)
+    def test_disabled_keeps_the_shortest_path_through_both_open_lines(self):
+        kept = _kept_lines(POCKET + CORRIDOR, single_reconnection_paths=False)
         assert {"open_SP", "open_HT"} <= kept
         assert not kept & {"corr1", "corr2"}
 
-    def test_path_rerouted_through_the_in_service_corridor(self):
-        kept = _kept_lines(POCKET + CORRIDOR, single_reconnection_paths=True)
+    def test_path_rerouted_through_the_in_service_corridor_by_default(self):
+        kept = _kept_lines(POCKET + CORRIDOR)
         assert kept == {"corr1", "corr2", "PQ", "TQ1", "TQ_open", "QH", "open_HT"}
         # open_SP only closes the local loop S - P - C: no longer kept.
         assert "open_SP" not in kept
 
     def test_genuine_pair_is_kept_as_is(self):
         # Without the corridor, both open lines are needed to close the loop.
-        assert (_kept_lines(POCKET, single_reconnection_paths=True)
-                == _kept_lines(POCKET))
+        assert _kept_lines(POCKET) == _kept_lines(POCKET, single_reconnection_paths=False)
 
     def test_rerouted_path_must_fit_the_length_budget(self):
         long_corridor = [("S", "C1", "c1"), ("C1", "C2", "c2"),
                          ("C2", "C3", "c3"), ("C3", "P", "c4")]
         # Through the long corridor the path has 9 nodes, beyond the default 7.
-        assert (_kept_lines(POCKET + long_corridor, single_reconnection_paths=True)
-                == _kept_lines(POCKET + long_corridor))
-        kept = _kept_lines(POCKET + long_corridor, single_reconnection_paths=True,
-                           max_null_flow_path_length=9)
+        assert (_kept_lines(POCKET + long_corridor)
+                == _kept_lines(POCKET + long_corridor, single_reconnection_paths=False))
+        kept = _kept_lines(POCKET + long_corridor, max_null_flow_path_length=9)
         assert "open_SP" not in kept and {"c1", "c4", "open_HT"} <= kept
 
     def test_rerouting_follows_edge_directions(self):
@@ -76,7 +74,7 @@ class TestSingleReconnectionPaths:
         g_c.add_edge("P", "C", color="gray", capacity=2., name="corr2")
         edges_of_interest = {e for e in g_c.edges(keys=True) if g_c.edges[e]["name"] in OPEN_LINES}
         rec, _ = DetectEdgesHelperHost().detect_edges_to_keep(
-            g_c, {"S"}, {"T"}, edges_of_interest, single_reconnection_paths=True)
+            g_c, {"S"}, {"T"}, edges_of_interest)
         assert "open_SP" in {g_c.edges[e]["name"] for e in rec}
 
     def test_no_change_when_no_path_crosses_two_open_lines(self):
@@ -84,10 +82,9 @@ class TestSingleReconnectionPaths:
         g_c = _gray_component(lines)
         edges_of_interest = {e for e in g_c.edges(keys=True) if g_c.edges[e]["name"] == "open_AB"}
         host = DetectEdgesHelperHost()
-        default = host.detect_edges_to_keep(g_c.copy(), {"S"}, {"T"}, edges_of_interest)
-        rerouted = host.detect_edges_to_keep(
-            g_c.copy(), {"S"}, {"T"}, edges_of_interest, single_reconnection_paths=True)
-        assert rerouted == default
+        disabled = host.detect_edges_to_keep(
+            g_c.copy(), {"S"}, {"T"}, edges_of_interest, single_reconnection_paths=False)
+        assert host.detect_edges_to_keep(g_c.copy(), {"S"}, {"T"}, edges_of_interest) == disabled
 
 
 class TestClosedLinePath:

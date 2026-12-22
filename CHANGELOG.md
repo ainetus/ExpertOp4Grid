@@ -4,7 +4,7 @@
 
 ### Added
 
-- **`single_reconnection_paths` in the null-flow path search (opt-in).**
+- **`single_reconnection_paths` in the null-flow path search (on by default).**
   - **The problem.** The Dijkstra search keeps one path per (source, target)
     pair, and an open line costs a hop like any other. So it can thread a
     pocket through two open lines when lines in service close the same loop
@@ -13,8 +13,8 @@
     gray, outside the red loops. A downstream check that a reconnection
     closes a loop on its own (expert_op4grid_recommender's red-loop
     "blocked by" test) then drops both lines.
-  - **The fix.** With `single_reconnection_paths=True`, `detect_edges_to_keep`
-    re-routes each path cut by several open lines. For each of its
+  - **The fix.** `detect_edges_to_keep` re-routes each path cut by several
+    open lines. For each of its
     reconnectable open lines, it looks for the shortest path between the same
     source and target through that line and lines in service only, following
     the edge directions and within `max_null_flow_path_length`. The paths
@@ -22,8 +22,10 @@
     re-routed is kept as is: its open lines only close a loop together.
     Single-reconnection paths come first in the greedy dedupe.
   - **The API.** The option is threaded through
-    `add_relevant_null_flow_lines[_all_paths]` and defaults to `False`
-    (bit-identical paths); downstream callers opt in, like `capacity_weighted`.
+    `add_relevant_null_flow_lines[_all_paths]` and defaults to `True`, which
+    also covers `Expert_rule_action_verification`'s call. Pass `False` to get
+    the historical paths back. A graph with no path cut by two open lines gets
+    the same colouring either way.
 
   On a full-France RTE case (SRJ 2026-07-09 03:30, overload on
   `CHAV5L42MERLA`):
@@ -35,7 +37,8 @@
   - **Unchanged:** the red loops stay at 21 paths and the null-flow step time
     does not change (about 1.5 s).
   - **Reference cases:** on the four Dijon cases shipped with the tests, the
-    colouring is identical.
+    colouring is identical, and the null-flow tests of `alphadeesp_test.py`
+    pass unchanged.
 
 ## [0.3.4] - 2026-11-17
 

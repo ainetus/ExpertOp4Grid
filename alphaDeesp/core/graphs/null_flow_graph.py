@@ -57,7 +57,7 @@ class NullFlowGraphMixin:
         non_connected_lines: List[Any],
         non_reconnectable_lines: List[Any] = [],
         capacity_weighted: bool = False,
-        single_reconnection_paths: bool = False,
+        single_reconnection_paths: bool = True,
     ) -> None:
         """Apply null-flow logic for all four target-path strategies.
 
@@ -67,10 +67,10 @@ class NullFlowGraphMixin:
         behaviour. ``True`` is the capacity-weighted "fix" mode; downstream
         callers (e.g. the recommender) opt into it here.
 
-        ``single_reconnection_paths`` re-routes a path crossing several open
-        lines through one of them at a time when lines in service allow it —
-        see :meth:`_reroute_multi_open_paths`. ``False`` (default) keeps the
-        historical paths bit-identical.
+        ``single_reconnection_paths`` (default ``True``) re-routes a path
+        crossing several open lines through one of them at a time when lines in
+        service allow it — see :meth:`_reroute_multi_open_paths`. ``False``
+        keeps the historical paths.
         """
         non_connected_lines = self._setup_null_flow_styles(non_connected_lines, non_reconnectable_lines)
 
@@ -96,7 +96,7 @@ class NullFlowGraphMixin:
         _skip_style_setup: bool = False,
         _structural_info: Optional[Dict[str, Any]] = None,
         capacity_weighted: bool = False,
-        single_reconnection_paths: bool = False,
+        single_reconnection_paths: bool = True,
     ) -> None:
         """Make null-flow edges bidirectional and recolour relevant ones.
 
@@ -221,7 +221,7 @@ class NullFlowGraphMixin:
         depth_reconnectable_edges_search: int,
         max_null_flow_path_length: int,
         capacity_weighted: bool = False,
-        single_reconnection_paths: bool = False,
+        single_reconnection_paths: bool = True,
     ) -> Tuple[Set[Any], Set[Any]]:
         """Per-component dispatch to detect_edges_to_keep for the chosen strategy."""
         node_red_paths = structural_info["node_red_paths"]
@@ -343,12 +343,12 @@ class NullFlowGraphMixin:
         depth_edges_search: int = 2,
         max_null_flow_path_length: int = 7,
         capacity_weighted: bool = False,
-        single_reconnection_paths: bool = False,
+        single_reconnection_paths: bool = True,
     ) -> Tuple[Set[Any], Set[Any]]:
         """Detect edges of interest on short paths between source and target nodes.
 
-        ``single_reconnection_paths`` re-routes the paths that cross several
-        open lines before they are classified — see
+        ``single_reconnection_paths`` (default ``True``) re-routes the paths
+        that cross several open lines before they are classified — see
         :meth:`_reroute_multi_open_paths`.
         """
         prepared = self._prepare_detect_edges_inputs(

@@ -92,3 +92,16 @@ class TestNullFlowRoutingModes:
         res = obj._compute_sssp_paths(
             g, _prepared_single_source("S"), promoted, capacity_weighted=True)
         assert res["S"]["T"] == ["S", "B", "T"]
+
+    def test_path_length_bounds_the_hop_only_search(self):
+        obj = DetectEdgesHelperHost()
+        g = nx.path_graph(6, create_using=nx.MultiDiGraph)
+        res = obj._compute_sssp_paths(g, _prepared_single_source(0), set(), max_path_length=4)
+        assert res[0] == {n: list(range(n + 1)) for n in range(4)}
+
+    def test_path_length_does_not_bound_the_capacity_weighted_search(self):
+        obj = DetectEdgesHelperHost()
+        res = obj._compute_sssp_paths(
+            _issue_repro_graph(), _prepared_single_source("A"), set(),
+            capacity_weighted=True, max_path_length=2)
+        assert res["A"]["C"] == ["A", "B", "C"]

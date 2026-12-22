@@ -1,6 +1,6 @@
 """Double / un-double null-flow edges in an overflow graph."""
 
-from typing import Any, Dict, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 import networkx as nx
 
@@ -50,7 +50,7 @@ def remove_unused_added_double_edge(g: nx.MultiDiGraph, edges_to_keep: Set[Any],
 
     return g
 
-def add_double_edges_null_redispatch(g: nx.MultiDiGraph, color_init: str = "gray", only_no_dir: bool = False) -> Tuple[Dict[Any, Any], Dict[Any, Any]]:
+def add_double_edges_null_redispatch(g: nx.MultiDiGraph, color_init: str = "gray", only_no_dir: bool = False, nodes: Optional[Set[Any]] = None) -> Tuple[Dict[Any, Any], Dict[Any, Any]]:
     """
     Make edges bi-directionnal when flow redispatch value is null
 
@@ -61,6 +61,9 @@ def add_double_edges_null_redispatch(g: nx.MultiDiGraph, color_init: str = "gray
 
     only_no_dir: bool
         condition to restrict edge doubling at no_dir case
+
+    nodes: ``set``, optional
+        restrict edge doubling to the edges between these nodes (default: every edge)
 
     Returns
     ----------
@@ -76,7 +79,7 @@ def add_double_edges_null_redispatch(g: nx.MultiDiGraph, color_init: str = "gray
     edges_to_double_name_dict = {}
     for u, v, k, data in g.edges(keys=True, data=True):
         if data.get("color") == color_init and data.get("capacity") == 0.:
-            if not only_no_dir or "dir" in data:
+            if (not only_no_dir or "dir" in data) and (nodes is None or (u in nodes and v in nodes)):
                 to_double.append((u, v, k, data))
                 edges_to_double_name_dict[data["name"]] = (u, v, k)
 

@@ -9,6 +9,8 @@ The mixin assumes the concrete class provides:
 """
 
 import logging
+from collections import defaultdict
+from itertools import count
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import networkx as nx
@@ -32,6 +34,41 @@ logger = logging.getLogger(__name__)
 # its lines is clicked.
 RECONNECTION_LOOPS_ATTR = "reconnection_loops"
 
+# Colours of the lines carrying a report. The null-flow paths run along the
+# other lines: gray, or dimgray once found non-reconnectable.
+_REPORT_COLORS = frozenset({"coral", "blue", "black"})
+
+# The nodes each target-path strategy links, as keys of the structural info
+# (see _structural_info_for_null_flow).
+_BLUE_ENDS = ("node_amont_constrained_path", "node_aval_constrained_path")
+_STRATEGY_ENDS = {
+    "blue_only": _BLUE_ENDS,
+    "blue_amont_aval": _BLUE_ENDS,
+    "red_only": ("node_red_paths",),
+    "blue_to_red": _BLUE_ENDS + ("node_red_paths",),
+}
+
+
+def _nodes_within(
+    neighbours: Dict[Any, List[Any]],
+    starts: Iterable[Any],
+    max_hops: Optional[int] = None,
+) -> Set[Any]:
+    """Nodes at most ``max_hops`` away from ``starts`` (``None``: at any distance)."""
+    reached = set(starts)
+    frontier = reached
+    for _ in count() if max_hops is None else range(max_hops):
+        frontier = {n for node in frontier for n in neighbours.get(node, ())} - reached
+        if not frontier:
+            break
+        reached |= frontier
+    return reached
+
+
+def _nodes_in(g: Any, nodes: Iterable[Any]) -> Set[Any]:
+    """Those of ``nodes`` that are in ``g``."""
+    return {node for node in nodes if node in g}
+
 
 class NullFlowGraphMixin:
     """Null-flow redispatch helpers; mixed into OverFlowGraph."""
@@ -46,18 +83,20 @@ class NullFlowGraphMixin:
         non_reconnectable_lines: List[Any],
     ) -> List[Any]:
         """Set dotted/dashed styles; return union of both line lists."""
-        union_lines = list(set(non_connected_lines) | set(non_reconnectable_lines))
-
-        edge_names = nx.get_edge_attributes(self.g, 'name')
         non_reconnectable_set = set(non_reconnectable_lines)
-        non_connected_edges = {e for e, n in edge_names.items() if n in union_lines}
-        non_reconnectable_edges = {e for e, n in edge_names.items() if n in non_reconnectable_set}
-        reconnectable_edges = non_connected_edges - non_reconnectable_edges
+        union_lines = set(non_connected_lines) | non_reconnectable_set
+
+        non_reconnectable_edges = self._edges_named(non_reconnectable_set)
+        reconnectable_edges = self._edges_named(union_lines) - non_reconnectable_edges
 
         nx.set_edge_attributes(self.g, {e: {"style": "dotted"} for e in non_reconnectable_edges})
         nx.set_edge_attributes(self.g, {e: {"style": "dashed"} for e in reconnectable_edges})
         nx.set_edge_attributes(self.g, {e: "none" for e in non_reconnectable_edges}, "dir")
-        return union_lines
+        return list(union_lines)
+
+    def _edges_named(self, names: Set[Any]) -> Set[Any]:
+        """Edges of the lines in ``names``."""
+        return {(u, v, key) for u, v, key, name in self.g.edges(keys=True, data="name") if name in names}
 
     def add_relevant_null_flow_lines_all_paths(
         self,
@@ -113,33 +152,39 @@ class NullFlowGraphMixin:
         ``single_reconnection_paths`` is forwarded to :meth:`detect_edges_to_keep`.
         The lines of each kept reconnectable path are tagged with the open
         lines that close it — see :meth:`_tag_reconnection_loops`.
+
+        Only the part of the graph the search can use is doubled and copied
+        (see :meth:`_null_flow_search_areas`), and the graph is left as it is
+        when there is none: when no open line touches the coloured graph.
         """
         if not _skip_style_setup:
             non_connected_lines = self._setup_null_flow_styles(
                 non_connected_lines, non_reconnectable_lines)
 
         sets = self._prepare_null_flow_edge_sets(non_connected_lines, non_reconnectable_lines)
-
-        edges_to_double, edges_double_added = add_double_edges_null_redispatch(self.g)
-
-        edge_names = nx.get_edge_attributes(self.g, 'name')
-        edges_non_connected_lines = {
-            edge for edge, n in edge_names.items() if n in sets["non_connected_lines_set"]
-        }
-        edges_non_reconnectable_lines = {
-            edge for edge, n in edge_names.items() if n in sets["non_reconnectable_lines_set"]
-        }
-
-        gray_components = self._build_gray_components()
+        edges_to_consider = sets["edges_non_connected_lines_to_consider"]
+        if not edges_to_consider:
+            return
 
         structural_info = _structural_info or self._structural_info_for_null_flow(structured_graph)
+        end_nodes = {
+            node for key in _STRATEGY_ENDS.get(target_path, ()) for node in structural_info[key]}
+        # A capacity-weighted path may leave for any distance and come back:
+        # only a search counting hops can be limited to a few of them.
+        max_hops = None if capacity_weighted else max(
+            depth_reconnectable_edges_search, (max_null_flow_path_length - 1) // 2)
+        areas = self._null_flow_search_areas(edges_to_consider, end_nodes, max_hops)
+        if not areas:
+            return
+
+        edges_to_double, edges_double_added = add_double_edges_null_redispatch(
+            self.g, nodes=set().union(*areas))
 
         loop_lines: Dict[str, Set[str]] = {}
         edges_to_keep, edges_non_reconnectable = self._detect_edges_for_target_path(
-            gray_components, target_path, structural_info,
-            sets["edges_non_connected_lines_to_consider"],
-            edges_non_connected_lines,
-            edges_non_reconnectable_lines,
+            self._build_gray_components(areas), target_path, structural_info,
+            self._edges_named(sets["non_connected_lines_set"]),
+            self._edges_named(sets["non_reconnectable_lines_set"]),
             depth_reconnectable_edges_search,
             max_null_flow_path_length,
             capacity_weighted,
@@ -162,6 +207,8 @@ class NullFlowGraphMixin:
         direction. It adds to the stamp of an earlier call, as each
         target-path strategy tags the paths it keeps.
         """
+        if not loop_lines:
+            return
         stamps = {}
         for u, v, key, data in self.g.edges(keys=True, data=True):
             lines = loop_lines.get(data.get("name"))
@@ -179,50 +226,86 @@ class NullFlowGraphMixin:
         non_connected_lines: List[Any],
         non_reconnectable_lines: List[Any],
     ) -> Dict[str, Any]:
-        """Compute the input edge sets used by add_relevant_null_flow_lines."""
+        """Compute the input edge sets used by add_relevant_null_flow_lines.
+
+        The open lines to consider are those with a gray edge that shares a
+        node with an edge of another colour.
+        """
         non_connected_lines_set = set(non_connected_lines)
-        non_reconnectable_lines_set = set(non_reconnectable_lines)
-        edge_names = nx.get_edge_attributes(self.g, 'name')
-        edge_colors = nx.get_edge_attributes(self.g, 'color')
 
-        nodes_coloured = set()
-        for edge, color in edge_colors.items():
-            if color != "gray":
-                nodes_coloured.add(edge[0])
-                nodes_coloured.add(edge[1])
+        coloured_nodes: Set[Any] = set()
+        edges_by_name: Dict[Any, List[Any]] = defaultdict(list)
+        for u, v, key, data in self.g.edges(keys=True, data=True):
+            if data.get("color", "gray") != "gray":
+                coloured_nodes.update((u, v))
+            name = data.get("name")
+            if name and name in non_connected_lines_set:
+                edges_by_name[name].append((u, v, key))
 
-        edge_connex_names = set()
-        for edge, color in edge_colors.items():
-            if color == "gray" and (edge[0] in nodes_coloured or edge[1] in nodes_coloured):
-                name = edge_names.get(edge)
-                if name:
-                    edge_connex_names.add(name)
-
-        non_connected_lines_to_consider = non_connected_lines_set & edge_connex_names
-        edges_non_connected_lines_to_consider = {
-            edge for edge, n in edge_names.items() if n in non_connected_lines_to_consider
-        }
+        def touches_coloured_graph(edge: Any) -> bool:
+            return (self.g.edges[edge].get("color") == "gray"
+                    and not coloured_nodes.isdisjoint(edge[:2]))
 
         return {
             "non_connected_lines_set": non_connected_lines_set,
-            "non_reconnectable_lines_set": non_reconnectable_lines_set,
-            "edges_non_connected_lines_to_consider": edges_non_connected_lines_to_consider,
+            "non_reconnectable_lines_set": set(non_reconnectable_lines),
+            "edges_non_connected_lines_to_consider": {
+                edge for edges in edges_by_name.values()
+                if any(map(touches_coloured_graph, edges))
+                for edge in edges
+            },
         }
 
-    def _build_gray_components(self) -> List[Any]:
-        """Return sorted weakly-connected components of gray-only edges as mutable copies."""
-        _EXCLUDED_COLORS = frozenset({"coral", "blue", "black"})
-        g_only_gray = nx.MultiDiGraph()
-        for u, v, k, data in self.g.edges(keys=True, data=True):
-            if data.get("color") not in _EXCLUDED_COLORS:
-                g_only_gray.add_edge(u, v, key=k, **data)
-        g_only_gray.remove_nodes_from(list(nx.isolates(g_only_gray)))
-
+    def _null_flow_edges(self) -> List[Any]:
+        """Edges carrying no report, as ``(u, v, key, data)``."""
         return [
-            g_only_gray.subgraph(c).copy()
-            for c in sorted(
-                nx.weakly_connected_components(g_only_gray), key=len, reverse=False)
+            edge for edge in self.g.edges(keys=True, data=True)
+            if edge[3].get("color") not in _REPORT_COLORS
         ]
+
+    def _null_flow_search_areas(
+        self,
+        edges_to_consider: Set[Any],
+        end_nodes: Set[Any],
+        max_hops: Optional[int],
+    ) -> List[Set[Any]]:
+        """Nodes that the search of null-flow paths between ``end_nodes`` can use, by gray component.
+
+        A gray component is searched when it holds an edge to consider and an
+        end node. Of its nodes, those within ``max_hops`` of an end node are
+        enough when ``max_hops`` is at least half the hops of the longest path
+        to keep, and the depth of the search for open lines around the end
+        nodes: every node on a short path between two end nodes is that close
+        to one of them. The search then finds the same paths, ties included, as
+        in the whole component (``max_hops=None``).
+        """
+        neighbours: Dict[Any, List[Any]] = defaultdict(list)
+        for u, v, _, _ in self._null_flow_edges():
+            neighbours[u].append(v)
+            neighbours[v].append(u)
+
+        areas: List[Set[Any]] = []
+        searched: Set[Any] = set()
+        for edge in edges_to_consider:
+            if edge[0] in searched or self.g.edges[edge].get("color") in _REPORT_COLORS:
+                continue
+            component = _nodes_within(neighbours, edge[:2])
+            searched |= component
+            ends = end_nodes & component
+            if ends:
+                areas.append(_nodes_within(neighbours, ends, max_hops))
+        return areas
+
+    def _build_gray_components(self, areas: List[Set[Any]]) -> List[Any]:
+        """Return a mutable copy of the edges carrying no report between the nodes of each area."""
+        components = [nx.MultiDiGraph() for _ in areas]
+        component_of = {
+            node: g_c for area, g_c in zip(areas, components) for node in area}
+        for u, v, key, data in self._null_flow_edges():
+            g_c = component_of.get(u)
+            if g_c is not None and component_of.get(v) is g_c:
+                g_c.add_edge(u, v, key=key, **data)
+        return components
 
     @staticmethod
     def _structural_info_for_null_flow(structured_graph: Any) -> Dict[str, Any]:
@@ -245,7 +328,6 @@ class NullFlowGraphMixin:
         gray_components: List[Any],
         target_path: str,
         structural_info: Dict[str, Any],
-        edges_non_connected_lines_to_consider: Set[Any],
         edges_non_connected_lines: Set[Any],
         edges_non_reconnectable_lines: Set[Any],
         depth_reconnectable_edges_search: int,
@@ -275,8 +357,6 @@ class NullFlowGraphMixin:
             edges_non_reconnectable.update(non_rec)
 
         for g_c in gray_components:
-            if not edges_non_connected_lines_to_consider.intersection(set(g_c.edges)):
-                continue
             if target_path == "blue_only":
                 self._run_blue_only(g_c, node_amont, node_aval, _run)
             elif target_path == "blue_amont_aval":
@@ -294,12 +374,13 @@ class NullFlowGraphMixin:
             e for e, c in nx.get_edge_attributes(g_c, "capacity").items() if c > 0.
         ]
         g_c.remove_edges_from(edges_to_remove)
-        _run(g_c, set(g_c).intersection(node_amont), set(g_c).intersection(node_amont))
-        _run(g_c, set(g_c).intersection(node_aval), set(g_c).intersection(node_aval))
+        for nodes in (node_amont, node_aval):
+            in_gc = _nodes_in(g_c, nodes)
+            _run(g_c, in_gc, in_gc)
 
     @staticmethod
     def _run_blue_amont_aval(g_c: Any, node_amont: Any, node_aval: Any, _run: Any) -> None:
-        _run(g_c, set(g_c).intersection(node_amont), set(g_c).intersection(node_aval))
+        _run(g_c, _nodes_in(g_c, node_amont), _nodes_in(g_c, node_aval))
 
     @staticmethod
     def _run_red_only(g_c: Any, node_red_paths: Any, _run: Any) -> None:
@@ -307,16 +388,16 @@ class NullFlowGraphMixin:
             e for e, c in nx.get_edge_attributes(g_c, "capacity").items() if c < 0.
         ]
         g_c.remove_edges_from(edges_to_remove)
-        intersect_red = set(g_c).intersection(node_red_paths)
+        intersect_red = _nodes_in(g_c, node_red_paths)
         _run(g_c, intersect_red, intersect_red)
 
     @staticmethod
     def _run_blue_to_red(
         g_c: Any, node_amont: Any, node_aval: Any, node_red_paths: Any, _run: Any
     ) -> None:
-        intersect_amont = set(g_c).intersection(node_amont)
-        intersect_aval = set(g_c).intersection(node_aval)
-        intersect_red = set(g_c).intersection(node_red_paths)
+        intersect_amont = _nodes_in(g_c, node_amont)
+        intersect_aval = _nodes_in(g_c, node_aval)
+        intersect_red = _nodes_in(g_c, node_red_paths)
         if intersect_amont:
             _run(g_c, intersect_amont, intersect_red)
         if intersect_aval:
@@ -336,13 +417,10 @@ class NullFlowGraphMixin:
         if target_path == "blue_only":
             edge_attributes = {edge: {"color": "blue"} for edge in edges_to_keep}
         elif target_path == "blue_to_red":
-            current_weights = nx.get_edge_attributes(self.g, 'capacity')
-            edge_attributes = {edge: {"color": "coral"} for edge in edges_to_keep}
-            edge_attributes.update({
-                edge: {"color": "blue"}
+            edge_attributes = {
+                edge: {"color": "blue" if self.g.edges[edge]["capacity"] < 0 else "coral"}
                 for edge in edges_to_keep
-                if current_weights[edge] < 0
-            })
+            }
         else:
             edge_attributes = {edge: {"color": "coral"} for edge in edges_to_keep}
 
@@ -393,7 +471,8 @@ class NullFlowGraphMixin:
             return set(), set()
 
         sssp_paths_cache = self._compute_sssp_paths(
-            g_c, prepared, edges_of_interest, capacity_weighted=capacity_weighted)
+            g_c, prepared, edges_of_interest, capacity_weighted=capacity_weighted,
+            max_path_length=max_null_flow_path_length)
         paths_of_interest = self._collect_paths_of_interest(
             g_c, prepared, sssp_paths_cache, max_null_flow_path_length)
         if single_reconnection_paths:
@@ -505,6 +584,7 @@ class NullFlowGraphMixin:
         prepared: Dict[str, Any],
         edges_of_interest: Set[Any],
         capacity_weighted: bool = False,
+        max_path_length: Optional[int] = None,
     ) -> Dict[Any, Any]:
         """Single-source Dijkstra per source over a *precomputed* edge weight.
 
@@ -531,6 +611,10 @@ class NullFlowGraphMixin:
           changes routing** and should be validated on reference cases; callers
           opt in via ``add_relevant_null_flow_lines[_all_paths](...,
           capacity_weighted=True)``.
+
+        ``max_path_length``, a number of nodes, spares the hop-only search the
+        nodes further away than the longest path to keep. A capacity-weighted
+        search ignores it: its cost says nothing of the number of nodes.
         """
         HUGE_MULTIPLIER = 1_000_000_000
         NORMAL_HOP_COST = 100
@@ -559,6 +643,10 @@ class NullFlowGraphMixin:
             weights[(u, v, key)] = base + (PROMOTED_HOP_COST if promoted else NORMAL_HOP_COST)
         nx.set_edge_attributes(g_c, weights, WEIGHT_ATTR)
 
+        cutoff = None
+        if max_path_length is not None and not capacity_weighted:
+            cutoff = NORMAL_HOP_COST * (max_path_length - 1)
+
         bfs_cache = prepared["bfs_cache"]
         targets_with_bfs = prepared["targets_with_bfs"]
         node_has_incident_interest = prepared["node_has_incident_interest"]
@@ -572,7 +660,7 @@ class NullFlowGraphMixin:
                 continue
             try:
                 sssp_paths_cache[source_node] = nx.single_source_dijkstra_path(
-                    g_c, source_node, weight=WEIGHT_ATTR)
+                    g_c, source_node, cutoff=cutoff, weight=WEIGHT_ATTR)
             except (nx.NetworkXException, ValueError) as exc:
                 # Expected failure modes: source absent from the component
                 # (NetworkXException) or a negative capacity reaching the

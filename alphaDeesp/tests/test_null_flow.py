@@ -1,7 +1,10 @@
 """Unit tests for :mod:`alphaDeesp.core.graphs.null_flow` and for the
 null-flow-line helpers on :class:`OverFlowGraph`."""
 
+import random
+
 import networkx as nx
+import pytest
 
 from alphaDeesp.core.graphsAndPaths import (
     OverFlowGraph,
@@ -12,6 +15,7 @@ from alphaDeesp.core.graphs.null_flow_graph import RECONNECTION_LOOPS_ATTR
 from alphaDeesp.tests.graphs_test_helpers import (
     FakeOverFlowGraph,
     NullFlowHelperHost,
+    make_linear_multidigraph,
 )
 
 
@@ -83,6 +87,13 @@ class TestAddDoubleEdgesNullRedispatch:
         edges_to_double, edges_added = add_double_edges_null_redispatch(nx.MultiDiGraph())
         assert len(edges_to_double) == 0
         assert len(edges_added) == 0
+
+    def test_only_between_the_given_nodes(self):
+        g = make_linear_multidigraph()
+        edges_to_double, edges_added = add_double_edges_null_redispatch(g, nodes={1, 2, 3})
+        assert edges_to_double == {"e1": (1, 2, 0), "e2": (2, 3, 0)}
+        assert edges_added == {"e1": (2, 1, 0), "e2": (3, 2, 0)}
+        assert not g.has_edge(4, 3)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -182,14 +193,17 @@ class TestNullFlowHelpers:
     def test_build_gray_components_drops_coloured_edges(self):
         obj = NullFlowHelperHost()
         obj.g = nx.MultiDiGraph()
-        obj.g.add_edge("A", "B", color="coral", capacity=1., name="red")
+        obj.g.add_edge("C", "B", color="coral", capacity=1., name="red")
         obj.g.add_edge("C", "D", color="gray", capacity=0., name="gray_line1")
         obj.g.add_edge("D", "E", color="gray", capacity=0., name="gray_line2")
+        obj.g.add_edge("E", "F", color="gray", capacity=0., name="beyond")
 
-        components = obj._build_gray_components()
-        assert len(components) == 1
-        assert {d["name"] for _, _, d in components[0].edges(data=True)} == {
-            "gray_line1", "gray_line2"}
+        components = obj._build_gray_components([{"C", "D", "E"}, {"B"}])
+        assert [{d["name"] for _, _, d in g_c.edges(data=True)} for g_c in components] == [
+            {"gray_line1", "gray_line2"}, set()]
+        # A copy: the search edits it, not the graph.
+        components[0].edges["C", "D", 0]["color"] = "blue"
+        assert obj.g.edges["C", "D", 0]["color"] == "gray"
 
     def test_structural_info_extracts_red_and_cpath_nodes(self):
         class _FakeCP:
@@ -242,6 +256,125 @@ class TestNullFlowHelpers:
         )
         assert obj.g.edges[edge_neg]["color"] == "blue"
         assert obj.g.edges[edge_pos]["color"] == "coral"
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Only the part of the graph the search can use is doubled and copied
+# ──────────────────────────────────────────────────────────────────────
+
+STRATEGIES = ("blue_amont_aval", "red_only", "blue_to_red", "blue_only")
+
+
+def _meshed_graph(seed):
+    """A meshed grid around a coloured patch, with open lines.
+
+    Returns the graph, the structural info and the reconnectable /
+    non-reconnectable open lines.
+    """
+    rng = random.Random(seed)
+    width, height = rng.randint(6, 12), rng.randint(3, 8)
+    nodes = [(x, y) for x in range(width) for y in range(height)]
+    lines = [((x, y), (x + dx, y + dy)) for x, y in nodes for dx, dy in ((1, 0), (0, 1))
+             if x + dx < width and y + dy < height and rng.random() < 0.9]
+    lines += rng.sample(lines, len(lines) // 8)  # parallel lines
+    patch = set(rng.sample(nodes, 8))
+    g = nx.MultiDiGraph()
+    open_lines = []
+    for i, (a, b) in enumerate(lines):
+        name, color, capacity = f"line_{i}", "gray", 0.
+        if a in patch and b in patch or rng.random() < 0.03:
+            color, capacity = rng.choice([("coral", 5.), ("blue", -5.), ("black", -9.)])
+        elif rng.random() < 0.1:
+            capacity = rng.choice([-0.5, 0.5])  # insignificant report, keeps its direction
+        elif rng.random() < 0.2:
+            open_lines.append(name)
+        ends = (f"{a}", f"{b}") if rng.random() < 0.5 else (f"{b}", f"{a}")
+        g.add_edge(*ends, name=name, color=color, capacity=capacity)
+    ends = [node for node in map(str, sorted(patch)) if node in g]
+    info = {"node_amont_constrained_path": ends[:3], "node_aval_constrained_path": ends[3:5],
+            "node_red_paths": set(ends[5:])}
+    return g, info, open_lines[::2], open_lines[1::2]
+
+
+class _WholeComponentHost(NullFlowHelperHost):
+    """Searches every node of the gray components, however far from the end nodes."""
+
+    def _null_flow_search_areas(self, edges_to_consider, end_nodes, max_hops):
+        return super()._null_flow_search_areas(edges_to_consider, end_nodes, None)
+
+
+class TestSearchArea:
+
+    @staticmethod
+    def _run(host, g, info, reconnectable, non_reconnectable, **kwargs):
+        host.g = g.copy()
+        for target_path in STRATEGIES:
+            host.add_relevant_null_flow_lines(
+                None, reconnectable, non_reconnectable, target_path=target_path,
+                _structural_info=info, **kwargs)
+        return (list(host.g.edges(keys=True, data=True)),
+                [list(host.g.in_edges(node, keys=True)) for node in host.g])
+
+    @pytest.mark.parametrize("kwargs", [
+        {}, {"single_reconnection_paths": False}, {"capacity_weighted": True},
+        {"max_null_flow_path_length": 4}, {"max_null_flow_path_length": 10},
+        {"depth_reconnectable_edges_search": 4, "max_null_flow_path_length": 5},
+    ], ids=str)
+    def test_same_graph_as_a_search_of_the_whole_components(self, kwargs):
+        """Same edges, colours, tags and order, ties between equal paths included."""
+        recoloured = 0
+        for seed in range(25):
+            g, *case = _meshed_graph(seed)
+            found = self._run(NullFlowHelperHost(), g, *case, **kwargs)
+            assert found == self._run(_WholeComponentHost(), g, *case, **kwargs), seed
+            recoloured += [d["color"] for *_, d in found[0]] != [
+                d["color"] for *_, d in g.edges(data=True)]
+        assert recoloured >= 10  # the comparison is not between searches that find nothing
+
+    def test_only_nodes_near_the_ends_of_a_component_with_an_open_line(self):
+        obj = NullFlowHelperHost()
+        obj.g.add_edge("A", "B", color="black", capacity=-50., name="overloaded")
+        chain = ["A", "n1", "n2", "n3", "n4", "n5"]
+        for i, (u, v) in enumerate(zip(chain, chain[1:])):
+            obj.g.add_edge(u, v, color="gray", capacity=0., name=f"gray_{i}")
+        obj.g.add_edge("B", "m1", color="gray", capacity=0., name="other_component")
+
+        open_edge = {("n4", "n5", 0)}
+        assert obj._null_flow_search_areas(open_edge, {"A", "B"}, 3) == [{"A", "n1", "n2", "n3"}]
+        assert obj._null_flow_search_areas(open_edge, {"A", "B"}, None) == [set(chain)]
+        assert obj._null_flow_search_areas(open_edge, {"B"}, 3) == []
+
+    @pytest.mark.parametrize("weighted, kept_color", [(False, "coral"), (True, "gray")])
+    def test_capacity_weighted_search_sees_the_whole_component(self, weighted, kept_color):
+        """The detour is the lightest path from A to B, and too long to be
+        kept: without its middle, far from both, the direct path would be."""
+        g = nx.MultiDiGraph()
+        g.add_edge("A", "B", color="black", capacity=-50., name="overloaded")
+        g.add_edge("A", "M", color="gray", capacity=0., name="open")
+        g.add_edge("M", "B", color="gray", capacity=0.5, name="direct")
+        detour = ["M", *(f"p{i}" for i in range(8)), "B"]
+        for i, (u, v) in enumerate(zip(detour, detour[1:])):
+            g.add_edge(u, v, color="gray", capacity=0., name=f"detour_{i}")
+        info = {"node_red_paths": [], "node_amont_constrained_path": ["A"],
+                "node_aval_constrained_path": ["B"]}
+        edges, _ = self._run(NullFlowHelperHost(), g, info, ["open"], [], capacity_weighted=weighted)
+        assert {d["name"]: d["color"] for *_, d in edges}["open"] == kept_color
+
+    @pytest.mark.parametrize("open_lines", [[], ["far"], ["on_the_coloured_graph"]], ids=str)
+    def test_nothing_is_copied_when_no_open_line_touches_the_coloured_graph(self, open_lines):
+        class NoCopyHost(NullFlowHelperHost):
+            def _build_gray_components(self, areas):
+                raise AssertionError("no path to search")
+
+        g = nx.MultiDiGraph()
+        g.add_edge("A", "B", color="black", capacity=-50., name="overloaded")
+        g.add_edge("B", "C", color="coral", capacity=5., name="on_the_coloured_graph")
+        g.add_edge("C", "D", color="gray", capacity=0., name="in_service")
+        g.add_edge("D", "E", color="gray", capacity=0., name="far")
+        info = {"node_red_paths": {"B", "C"}, "node_amont_constrained_path": ["A"],
+                "node_aval_constrained_path": ["B"]}
+        edges, _ = self._run(NoCopyHost(), g, info, open_lines, [], _skip_style_setup=True)
+        assert edges == list(g.edges(keys=True, data=True))
 
 
 # ──────────────────────────────────────────────────────────────────────

@@ -12,11 +12,12 @@ import datetime
 import logging
 import os
 import subprocess
-from typing import List, Optional, Tuple
+import tempfile
+from typing import List, Optional, Tuple, Union
 
 import networkx as nx
 
-from alphaDeesp.core.interactive_html import build_interactive_html
+from alphaDeesp.core.interactive_html import build_interactive_html, html_from_svg_and_json
 from alphaDeesp.core.twin_nodes import twin_node_id
 
 logger = logging.getLogger(__name__)
@@ -148,23 +149,27 @@ class Printer:
         nx.drawing.nx_pydot.write_dot(g, filename_dot)
 
         if custom_layout is None:
-
-            cmd_line = 'dot -Tpdf "' + str(filename_dot) + '" -o "' + str(filename_pdf) + '"'#'neato -Tpdf "' + str(filename_dot) + '" -o "' + str(filename_pdf) + '"'
-            html_prog = "dot"
+            pdf_prog, html_prog = ["dot"], ["dot"]
+            svg_and_json = draw_dot_file(filename_dot, filename_pdf)
         else:
-            cmd_line = 'neato -n -Tpdf "' + str(filename_dot) + '" -o "' + str(filename_pdf) + '"'
-            html_prog = ["neato", "-n", "-x"]
-        logger.debug("we print the cmd line = %s", cmd_line)
+            # -x prunes the graph of the viewer, not the PDF's: one run cannot draw both.
+            pdf_prog, html_prog = ["neato", "-n"], ["neato", "-n", "-x"]
+            svg_and_json = None
 
-        assert execute_command(cmd_line)
+        if svg_and_json is None:
+            assert execute_command([*pdf_prog, "-Tpdf", filename_dot, "-o", filename_pdf])
 
         # Also emit a self-contained interactive HTML viewer alongside the
         # PDF. Failure here must not break the existing PDF flow — the HTML
         # viewer is an additive convenience, not a hard dependency.
         try:
             filename_html = filename_pdf[:-4] + ".html" if filename_pdf.endswith(".pdf") else filename_pdf + ".html"
-            pydot_graph = nx.drawing.nx_pydot.to_pydot(g)
-            html = build_interactive_html(pydot_graph, prog=html_prog, title=os.path.basename(filename_html))
+            title = os.path.basename(filename_html)
+            if svg_and_json is None:
+                pydot_graph = nx.drawing.nx_pydot.to_pydot(g)
+                html = build_interactive_html(pydot_graph, prog=html_prog, title=title)
+            else:
+                html = html_from_svg_and_json(*svg_and_json, title=title)
             with open(filename_html, "w", encoding="utf-8") as fh:
                 fh.write(html)
             logger.debug("interactive HTML written to %s", filename_html)
@@ -234,15 +239,42 @@ def shell_print_project_header() -> None:
 ########################################################################################################################
 
 
-def execute_command(command: str) -> bool:
+def draw_dot_file(filename_dot: str, filename_pdf: str) -> Optional[Tuple[bytes, bytes]]:
+    """Write the PDF of a DOT file, and return its SVG and its JSON.
+
+    One ``dot`` run lays the graph out once for the three outputs, and the
+    layout takes nearly all the time of a run. ``None`` when the run does not
+    go through, for instance when this Graphviz has no JSON output.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        filename_svg = os.path.join(folder, "graph.svg")
+        filename_json = os.path.join(folder, "graph.json")
+        if not execute_command([
+            "dot", filename_dot, "-Tpdf", "-o", filename_pdf,
+            "-Tsvg", "-o", filename_svg, "-Tjson", "-o", filename_json,
+        ]):
+            return None
+        try:
+            with open(filename_svg, "rb") as svg_file, open(filename_json, "rb") as json_file:
+                return svg_file.read(), json_file.read()
+        except FileNotFoundError:  # a run cut short without a word
+            return None
+
+
+def execute_command(command: Union[str, List[str]]) -> bool:
     """
     This function executes a command on the local machine, and fill self.output and self.error with results of
     command.
+    @param command a list of arguments, or a line for the shell
     @return True if command went through
     """
 
-    # # print("command = ", command)
-    sub_p = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=True)
+    logger.debug("we print the cmd line = %s", command)
+    try:
+        sub_p = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=isinstance(command, str))
+    except OSError:  # no such program: what the shell says on the error output
+        return False
     _stdout, stderr = sub_p.communicate()
     error = stderr.decode()
 

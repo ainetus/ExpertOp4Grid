@@ -102,3 +102,39 @@ class TestClosedLinePath:
         assert find(g, "S", "P", OPEN_LINES, {"C"}, 7) is None
         assert find(g, "S", "Q4", OPEN_LINES, set(), 4) is None
         assert find(g, "S", "S", OPEN_LINES, set(), 1) == ["S"]
+
+
+def _loop_lines(lines, open_lines=OPEN_LINES, sources=("S",), targets=("T",)):
+    g_c = _gray_component(lines)
+    edges_of_interest = {e for e in g_c.edges(keys=True) if g_c.edges[e]["name"] in open_lines}
+    loop_lines = {}
+    DetectEdgesHelperHost().detect_edges_to_keep(
+        g_c, set(sources), set(targets), edges_of_interest, loop_lines=loop_lines)
+    return loop_lines
+
+
+class TestReconnectionLoops:
+    """``loop_lines``: every line of a kept path -> the open lines it was kept for."""
+
+    def test_lines_of_the_rerouted_path_name_the_line_cutting_it(self):
+        # TQ_open runs beside TQ1, in service: it does not cut the path.
+        assert _loop_lines(POCKET + CORRIDOR) == {
+            name: {"open_HT"}
+            for name in ("corr1", "corr2", "PQ", "TQ1", "TQ_open", "QH", "open_HT")}
+
+    def test_a_path_only_two_reconnections_close_names_both(self):
+        assert _loop_lines(POCKET) == {
+            name: {"open_SP", "open_HT"}
+            for name in ("open_SP", "PQ", "TQ1", "TQ_open", "QH", "open_HT")}
+
+    def test_a_line_on_two_paths_names_both_open_lines(self):
+        lines = [("S", "M", "sm"), ("M", "T1", "open_1"), ("M", "T2", "open_2")]
+        loop_lines = _loop_lines(lines, {"open_1", "open_2"}, targets=("T1", "T2"))
+        assert loop_lines == {
+            "sm": {"open_1", "open_2"}, "open_1": {"open_1"}, "open_2": {"open_2"}}
+
+    def test_open_line_beside_a_line_in_service_names_itself(self):
+        # Nothing cuts this path: it is kept for at_open, which it carries.
+        lines = [("S", "A", "sa"), ("A", "T", "at"), ("A", "T", "at_open")]
+        assert _loop_lines(lines, {"at_open"}) == {
+            name: {"at_open"} for name in ("sa", "at", "at_open")}

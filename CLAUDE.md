@@ -140,7 +140,10 @@ pipeline in the constructor (default, backwards-compatible). Pass
 **Interactive viewer.** `core/interactive_html/` is a package; the CSS/JS/HTML
 skeleton are externalised under `assets/` and reassembled at runtime by
 `template.html_template()`. Edit the `.css`/`.js` assets directly. The package
-is shipped via `package_data` in `setup.py` + `MANIFEST.in`.
+is shipped via `package_data` in `setup.py` + `MANIFEST.in`. A click on a node
+highlights its neighbourhood; a click on a line tagged `reconnection_loops`
+by the null-flow step (`RECONNECTION_LOOPS_ATTR`), the whole loop its
+reconnection closes.
 
 ## Common Commands
 

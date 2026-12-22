@@ -8,6 +8,7 @@ from alphaDeesp.core.graphsAndPaths import (
     add_double_edges_null_redispatch,
     remove_unused_added_double_edge,
 )
+from alphaDeesp.core.graphs.null_flow_graph import RECONNECTION_LOOPS_ATTR
 from alphaDeesp.tests.graphs_test_helpers import (
     FakeOverFlowGraph,
     NullFlowHelperHost,
@@ -241,3 +242,51 @@ class TestNullFlowHelpers:
         )
         assert obj.g.edges[edge_neg]["color"] == "blue"
         assert obj.g.edges[edge_pos]["color"] == "coral"
+
+
+# ──────────────────────────────────────────────────────────────────────
+# reconnection_loops: the open lines each null-flow line's loop needs
+# ──────────────────────────────────────────────────────────────────────
+
+class TestReconnectionLoopsTag:
+
+    # Overloaded A -> B. Reconnecting open_DB turns the gray corridor
+    # A - C = D - B into a loop around it; cd_open runs beside cd, in service.
+    CORRIDOR = [("A", "C", "ac"), ("C", "D", "cd"), ("C", "D", "cd_open"), ("D", "B", "open_DB")]
+    STRUCTURE = {"node_red_paths": [], "node_amont_constrained_path": ["A"],
+                 "node_aval_constrained_path": ["B"]}
+
+    def _host(self):
+        obj = NullFlowHelperHost()
+        obj.g.add_edge("A", "B", color="black", capacity=-50., name="overloaded")
+        for u, v, name in self.CORRIDOR:
+            obj.g.add_edge(u, v, color="gray", capacity=0., name=name)
+        return obj
+
+    @staticmethod
+    def _tags(obj):
+        return sorted((d["name"], d.get(RECONNECTION_LOOPS_ATTR)) for _, _, d in obj.g.edges(data=True))
+
+    def test_lines_of_the_kept_path_are_tagged_once_doubled_edges_are_pruned(self):
+        obj = self._host()
+        obj.add_relevant_null_flow_lines(
+            None, non_connected_lines=["open_DB", "cd_open"], target_path="blue_amont_aval",
+            _structural_info=self.STRUCTURE)
+        assert self._tags(obj) == [
+            ("ac", "open_DB"), ("cd", "open_DB"), ("cd_open", "open_DB"),
+            ("open_DB", "open_DB"), ("overloaded", None)]
+
+    def test_non_reconnectable_path_is_not_tagged(self):
+        obj = self._host()
+        obj.add_relevant_null_flow_lines(
+            None, non_connected_lines=["cd_open"], non_reconnectable_lines=["open_DB"],
+            target_path="blue_amont_aval", _structural_info=self.STRUCTURE)
+        assert all(tag is None for _, tag in self._tags(obj))
+
+    def test_tag_adds_to_an_earlier_one(self):
+        obj = NullFlowHelperHost()
+        obj.g.add_edge("A", "B", color="coral", capacity=0., name="shared")
+        obj.g.add_edge("B", "C", color="coral", capacity=0., name="open_1")
+        obj._tag_reconnection_loops({"shared": {"open_1"}, "open_1": {"open_1"}})
+        obj._tag_reconnection_loops({"shared": {"open_2"}})
+        assert self._tags(obj) == [("open_1", "open_1"), ("shared", "open_1 open_2")]

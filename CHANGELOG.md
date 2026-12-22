@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.6] - 2026-12-22
+
+Each line of a null-flow path now names the loop its reconnection closes
+(`reconnection_loops`), and the interactive viewer lights that loop on a
+click (PR #84). Widths, colours and layers are unchanged: a graph only gains
+an edge attribute. 445 tests pass locally, without the modules that need
+grid2op.
 
 ### Added
 

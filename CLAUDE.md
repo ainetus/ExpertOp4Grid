@@ -130,7 +130,18 @@ colour-filtered views, `red_loops` and `hubs` as `functools.cached_property`
 (constrained path stays eager). `red_loops` uses the constructor *seed* hubs;
 the public `find_loops()` re-enumerates with the *detected* hubs (this split is
 what makes the lazy properties order-independent while matching the old eager
-behaviour). Don't reintroduce eager computation.
+behaviour). Don't reintroduce eager computation. The views filter a
+`GraphSnapshot`, lists of the nodes and edges at construction: 98 % of a large
+grid is gray, so never copy or walk the whole graph for its coloured part.
+
+**Null-flow search area.** `NullFlowGraphMixin._null_flow_search_areas` limits
+each search to the gray components holding an open line and an end of the paths,
+and there to the nodes within reach (half of `max_null_flow_path_length`, or
+`depth_reconnectable_edges_search`). That is exact only while the search counts
+hops: a new routing cost that breaks this, as `capacity_weighted` does, must
+pass `max_hops=None`. Keep one graph per gray component: splitting it further
+changes the order the end nodes are read in, hence the path kept among equals.
+`test_null_flow.py::TestSearchArea` compares with whole components.
 
 **AlphaDeesp construction.** `AlphaDeesp(..., auto_run=True)` runs the ranking
 pipeline in the constructor (default, backwards-compatible). Pass
@@ -144,6 +155,13 @@ is shipped via `package_data` in `setup.py` + `MANIFEST.in`. A click on a node
 highlights its neighbourhood; a click on a line tagged `reconnection_loops`
 by the null-flow step (`RECONNECTION_LOOPS_ATTR`), the whole loop its
 reconnection closes.
+
+**One Graphviz run per drawing.** The layout takes nearly all of a `dot` run,
+and one run lays the graph out once for all its outputs: the first `-T` goes
+with the first `-o`, the second with the second, and a `-T` left without `-o`
+goes to the standard output. `Printer.display_geo` gets the PDF, SVG and JSON
+that way (`printer.draw_dot_file`), and falls back on the PDF alone when the
+run fails. `test_printer.py` counts the runs.
 
 ## Common Commands
 
@@ -234,8 +252,8 @@ Python binding). On Debian/Ubuntu: `apt-get install graphviz`.
   `simulation.py` and `elements.py` (permissive elsewhere). Do not reintroduce
   the "codebase is untyped" assumption.
 - `graphs/graph_utils.delete_color_edges` accepts a single colour **or an
-  iterable of colours** and removes them in one graph copy — prefer the
-  multi-colour form to avoid chained full-graph copies. `keep_flags` spares
+  iterable of colours** and copies only the edges that stay — prefer the
+  multi-colour form, which reads the graph once. `keep_flags` spares
   the edges carrying one of the given boolean flags (the renderer uses it for
   evacuation antennas); the analysis views never pass it.
 - `Structured_Overload_Distribution_Graph.find_loops` can bound simple-path

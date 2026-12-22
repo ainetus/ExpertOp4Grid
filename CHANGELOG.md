@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Reconnection loops in the interactive viewer.**
+  - **The problem.** A null-flow path carries no report until its open line
+    is reconnected, so it is drawn at the penwidth floor (1.5 px against
+    15 px for the largest report) and reads like every other zero-report
+    line. Nothing tells which loop a reconnection would close.
+  - **The tag.** The null-flow step tags each line of a kept reconnectable
+    path with `reconnection_loops` (`RECONNECTION_LOOPS_ATTR`): the open
+    line(s) the path was kept for, those whose reconnection makes it a loop,
+    space-separated and sorted. An open line beside a line in service does
+    not cut a path, so a path through such a parallel line names only the
+    line that cuts it; a path no open line cuts names the open lines it
+    brought. The tag reaches the viewer's `MODEL` and `data-attr-*`.
+  - **The viewer.** A click on a reconnectable (dashed) line highlights the
+    loop it closes; a click on another line of a path, every loop it is on.
+    The rest of the graph dims as for a node selection, and the Selection
+    panel lists the lines. A wider transparent copy of each such line takes
+    the clicks. Widths are unchanged.
+
+  On the full-France case of 0.3.5 (SRJ 2026-07-09 03:30, overload on
+  `CHAV5L42MERLA`), a click on `CHAV5L41HERBI` lights the corridor
+  `MERLAP6 - CHEV5P6 - RECOUP6 - CHOLEP6 - CHOLEP4 - HERBIP4 - CHAV5P4`
+  (9 lines). All 23 null-flow lines of that graph carry a tag.
+
 ## [0.3.5] - 2026-12-22
 
 Null-flow paths cut by several open lines are re-routed through one open line

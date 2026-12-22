@@ -110,6 +110,49 @@ const MODEL = __MODEL_JSON__;
     info.innerHTML = nodeHeaderHtml(node) + '<br>' + fmtAttrs('attr', node, ['label'])
       + '<br><br>degree: ' + neighbours.length;
   }
+  // Every line of a null-flow path carries ``reconnection_loops``: the open
+  // line(s) the path was kept for, whose reconnection makes it a loop. Such a
+  // path carries no report yet, so it is drawn at the width floor; a click on
+  // any of its lines highlights the whole loop.
+  function loopLines(edge) {
+    return (edge.getAttribute('data-attr-reconnection_loops') || '').split(/\s+/).filter(Boolean);
+  }
+  function selectLoops(edge) {
+    clearSelection();
+    const lines = loopLines(edge);
+    const name = edge.getAttribute('data-attr-name') || '';
+    // An open line shows its own loop; any other line, every loop it is on.
+    const open = lines.indexOf(name) !== -1 ? [name] : lines;
+    root.classList.add('has-selection');
+    edge.classList.add('selected');
+    const members = [];
+    root.querySelectorAll('.edge').forEach((ed) => {
+      if (!loopLines(ed).some(l => open.indexOf(l) !== -1)) return;
+      ed.classList.add('hl');
+      members.push(ed.getAttribute('data-attr-name') || ed.id);
+      for (const end of [ed.getAttribute('data-source'), ed.getAttribute('data-target')]) {
+        const nd = root.querySelector('.node[data-name="' + cssEscape(end || '') + '"]');
+        if (nd) nd.classList.add('hl');
+      }
+    });
+    info.innerHTML = '<b>Reconnection loop' + (open.length > 1 ? 's' : '') + ': ' + escapeHtml(open.join(', ')) + '</b>'
+      + '<br><br>' + members.length + ' lines: ' + escapeHtml(members.sort().join(', '));
+  }
+  // A line at the width floor is hard to hit: a transparent, wider copy of
+  // its path takes the clicks. It goes after the drawn path, so an edge's
+  // first <path> stays the drawn one. Its stroke is "transparent", not the
+  // line's colour, so a stylesheet repainting lines by colour leaves it alone.
+  root.querySelectorAll('.edge').forEach((ed) => {
+    const path = loopLines(ed).length ? ed.querySelector('path') : null;
+    if (!path) return;
+    const hit = path.cloneNode(false);
+    hit.removeAttribute('stroke-dasharray');
+    hit.setAttribute('stroke', 'transparent');
+    hit.setAttribute('stroke-width', '10');
+    hit.setAttribute('fill', 'none');
+    hit.setAttribute('class', 'loop-hit');
+    path.parentNode.insertBefore(hit, path.nextSibling);
+  });
   function cssEscape(s) { return (window.CSS && CSS.escape) ? CSS.escape(s) : s.replace(/(["\\])/g, '\\$1'); }
   function escapeHtml(s) { return s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
@@ -133,9 +176,16 @@ const MODEL = __MODEL_JSON__;
   });
   root.addEventListener('mouseout', hideTooltip);
   root.addEventListener('click', (e) => {
-    const g = e.target.closest('.node'); if (!g) return;
+    const g = e.target.closest('.node');
+    if (g) {
+      e.stopPropagation();
+      selectNode(g.getAttribute('data-name'));
+      return;
+    }
+    const ed = e.target.closest('.edge');
+    if (!ed || !loopLines(ed).length) return;
     e.stopPropagation();
-    selectNode(g.getAttribute('data-name'));
+    selectLoops(ed);
   });
   svg.addEventListener('click', (e) => { if (e.target === svg || e.target === root) clearSelection(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { clearSelection(); document.getElementById('search').value = ''; applySearch(); }});

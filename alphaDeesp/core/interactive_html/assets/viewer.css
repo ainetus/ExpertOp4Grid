@@ -37,6 +37,10 @@
   .graph .node.selected ellipse,
   .graph .node.selected polygon,
   .graph .node.selected circle { stroke-width: 5px; }
+  /* Lines of a null-flow path: a click highlights the loop (selectLoops in
+     viewer.js), on a wider transparent copy of the path. */
+  .graph .edge[data-attr-reconnection_loops] { cursor: pointer; }
+  .graph .edge .loop-hit { stroke-opacity: 0; pointer-events: visibleStroke; }
   /* Unchecked layers stay rendered but recede to a near-transparent
      light-grey so the user retains spatial context. Applied to both
      nodes and edges. Pointer-events kept enabled so hover/click still

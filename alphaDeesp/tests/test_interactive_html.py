@@ -541,6 +541,39 @@ def test_html_embeds_section_field_and_inserts_section_headers():
 # reassembled at runtime by template.html_template().
 # ──────────────────────────────────────────────────────────────────────
 
+def test_reconnection_loops_reach_the_svg_and_the_model():
+    """The null-flow step's ``reconnection_loops`` tag reaches ``data-attr-*``
+    and the MODEL with its space-separated names intact, and an edge click
+    highlights the loops it names."""
+    g = _toy_graph()
+    g.add_edge("CHEVI", "VALDI", color="coral", label="0", name="open_1",
+               penwidth=1.5, style="dashed", reconnection_loops="open_1")
+    g.add_edge("MARSI", "CHEVI", color="coral", label="0", name="shared",
+               penwidth=1.5, reconnection_loops="open_1 open_2")
+    pg = nx.drawing.nx_pydot.to_pydot(g)
+    html = build_interactive_html(pg, title="loops")
+
+    assert 'data-attr-reconnection_loops="open_1"' in html
+    assert 'data-attr-reconnection_loops="open_1 open_2"' in html
+    m = re.search(r"const MODEL = (\{.*?\});\n\(function", html, re.S)
+    assert m
+    loops = {e["attrs"]["name"]: e["attrs"].get("reconnection_loops")
+             for e in json.loads(m.group(1))["edges"]}
+    assert loops["shared"] == "open_1 open_2"
+    assert loops["line_1"] is None
+
+    # A click on such an edge selects its loops; a wider transparent copy of
+    # each one's path takes the clicks. The copy goes after the drawn path:
+    # consumers (Co-Study4Grid's pins and folds) read an edge's first <path>.
+    click = html.split("root.addEventListener('click'", 1)[1].split("});", 1)[0]
+    assert "closest('.edge')" in click and "selectLoops(ed)" in click
+    assert "function selectLoops(edge)" in html
+    assert ".graph .edge .loop-hit" in html
+    assert "insertBefore(hit, path.nextSibling)" in html
+    # Co-Study4Grid swaps the hint for its own while it reads this phrase.
+    assert "Esc clears selection" in html
+
+
 class TestExternalisedAssets:
     def test_asset_files_exist(self):
         from pathlib import Path

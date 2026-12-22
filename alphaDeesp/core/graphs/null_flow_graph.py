@@ -24,6 +24,14 @@ from alphaDeesp.core.graphs.null_flow import (
 
 logger = logging.getLogger(__name__)
 
+# Edge attribute naming, on each line of a kept reconnectable null-flow path,
+# the open line(s) the path was kept for, space-separated and sorted: those
+# cutting it, whose reconnection makes it a loop (see _map_loop_lines). The
+# path carries no report until then, so it is drawn at the penwidth floor; the
+# interactive viewer highlights a whole loop from this attribute when one of
+# its lines is clicked.
+RECONNECTION_LOOPS_ATTR = "reconnection_loops"
+
 
 class NullFlowGraphMixin:
     """Null-flow redispatch helpers; mixed into OverFlowGraph."""
@@ -103,6 +111,8 @@ class NullFlowGraphMixin:
         ``capacity_weighted`` is forwarded to the path search — see
         :meth:`_compute_sssp_paths` (issue #1 "bless or fix").
         ``single_reconnection_paths`` is forwarded to :meth:`detect_edges_to_keep`.
+        The lines of each kept reconnectable path are tagged with the open
+        lines that close it — see :meth:`_tag_reconnection_loops`.
         """
         if not _skip_style_setup:
             non_connected_lines = self._setup_null_flow_styles(
@@ -124,6 +134,7 @@ class NullFlowGraphMixin:
 
         structural_info = _structural_info or self._structural_info_for_null_flow(structured_graph)
 
+        loop_lines: Dict[str, Set[str]] = {}
         edges_to_keep, edges_non_reconnectable = self._detect_edges_for_target_path(
             gray_components, target_path, structural_info,
             sets["edges_non_connected_lines_to_consider"],
@@ -133,12 +144,31 @@ class NullFlowGraphMixin:
             max_null_flow_path_length,
             capacity_weighted,
             single_reconnection_paths,
+            loop_lines,
         )
 
         self._apply_null_flow_recoloring(
             target_path, edges_to_keep, edges_non_reconnectable,
             edges_to_double, edges_double_added,
         )
+        self._tag_reconnection_loops(loop_lines)
+
+    def _tag_reconnection_loops(self, loop_lines: Dict[str, Set[str]]) -> None:
+        """Stamp ``RECONNECTION_LOOPS_ATTR`` on the lines of the kept reconnectable paths.
+
+        ``loop_lines`` maps a line name to the open lines whose reconnection
+        closes a loop through it. The stamp goes by name: the doubled
+        null-flow edges are pruned by now, and a line may remain in either
+        direction. It adds to the stamp of an earlier call, as each
+        target-path strategy tags the paths it keeps.
+        """
+        stamps = {}
+        for u, v, key, data in self.g.edges(keys=True, data=True):
+            lines = loop_lines.get(data.get("name"))
+            if lines:
+                known = data.get(RECONNECTION_LOOPS_ATTR, "").split()
+                stamps[(u, v, key)] = " ".join(sorted(lines.union(known)))
+        nx.set_edge_attributes(self.g, stamps, RECONNECTION_LOOPS_ATTR)
 
     # ------------------------------------------------------------------
     # Preparation helpers
@@ -222,6 +252,7 @@ class NullFlowGraphMixin:
         max_null_flow_path_length: int,
         capacity_weighted: bool = False,
         single_reconnection_paths: bool = True,
+        loop_lines: Optional[Dict[str, Set[str]]] = None,
     ) -> Tuple[Set[Any], Set[Any]]:
         """Per-component dispatch to detect_edges_to_keep for the chosen strategy."""
         node_red_paths = structural_info["node_red_paths"]
@@ -238,7 +269,8 @@ class NullFlowGraphMixin:
                 depth_edges_search=depth_reconnectable_edges_search,
                 max_null_flow_path_length=max_null_flow_path_length,
                 capacity_weighted=capacity_weighted,
-                single_reconnection_paths=single_reconnection_paths)
+                single_reconnection_paths=single_reconnection_paths,
+                loop_lines=loop_lines)
             edges_to_keep.update(keep)
             edges_non_reconnectable.update(non_rec)
 
@@ -344,12 +376,15 @@ class NullFlowGraphMixin:
         max_null_flow_path_length: int = 7,
         capacity_weighted: bool = False,
         single_reconnection_paths: bool = True,
+        loop_lines: Optional[Dict[str, Set[str]]] = None,
     ) -> Tuple[Set[Any], Set[Any]]:
         """Detect edges of interest on short paths between source and target nodes.
 
         ``single_reconnection_paths`` (default ``True``) re-routes the paths
         that cross several open lines before they are classified — see
-        :meth:`_reroute_multi_open_paths`.
+        :meth:`_reroute_multi_open_paths`. ``loop_lines``, when given, is
+        filled with the lines of each kept reconnectable path — see
+        :meth:`_classify_paths_by_reconnectability`.
         """
         prepared = self._prepare_detect_edges_inputs(
             g_c, source_nodes, target_nodes, edges_of_interest,
@@ -364,7 +399,8 @@ class NullFlowGraphMixin:
         if single_reconnection_paths:
             paths_of_interest = self._reroute_multi_open_paths(
                 g_c, prepared, paths_of_interest, max_null_flow_path_length)
-        return self._classify_paths_by_reconnectability(prepared, paths_of_interest)
+        return self._classify_paths_by_reconnectability(
+            prepared, paths_of_interest, g_c, loop_lines)
 
     def _prepare_detect_edges_inputs(
         self,
@@ -616,22 +652,10 @@ class NullFlowGraphMixin:
         in service runs between the same two nodes.
         """
         gc_edge_names = prepared["g_c_edge_names_dict"]
-        open_names = (
-            prepared["edge_names_of_interest"] | prepared["non_reconnectable_edges_names"]
-        )
-
-        def has_closed_line(u: Any, v: Any) -> bool:
-            return any(
-                g_c.has_edge(a, b)
-                and any(d.get("name") not in open_names for d in g_c[a][b].values())
-                for a, b in ((u, v), (v, u))
-            )
+        open_names = self._open_line_names(prepared)
 
         def cutting_lines(path: List[Any]) -> Set[str]:
-            return {
-                gc_edge_names[edge] for edge in path
-                if gc_edge_names[edge] in open_names and not has_closed_line(edge[0], edge[1])
-            }
+            return self._cutting_lines(g_c, gc_edge_names, open_names, path)
 
         rerouted: List[Any] = []
         n_multi_open = n_rerouted = 0
@@ -658,6 +682,36 @@ class NullFlowGraphMixin:
                 "paths found for them: %d.", n_multi_open, n_rerouted)
         rerouted.sort(key=lambda path: (len(cutting_lines(path)), len(path)))
         return rerouted
+
+    @staticmethod
+    def _open_line_names(prepared: Dict[str, Any]) -> Set[str]:
+        """Names of the open lines: those passed as non-connected or non-reconnectable."""
+        return prepared["edge_names_of_interest"] | prepared["non_reconnectable_edges_names"]
+
+    @staticmethod
+    def _cutting_lines(
+        g_c: nx.MultiDiGraph,
+        gc_edge_names: Dict[Any, str],
+        open_names: Set[str],
+        path: List[Any],
+    ) -> Set[str]:
+        """Names of the open lines cutting ``path``.
+
+        A path lists every parallel line of each hop (``nodepath_to_edgepath``),
+        and an open line does not cut it where a line in service runs between
+        the same two nodes.
+        """
+        def has_closed_line(u: Any, v: Any) -> bool:
+            return any(
+                g_c.has_edge(a, b)
+                and any(d.get("name") not in open_names for d in g_c[a][b].values())
+                for a, b in ((u, v), (v, u))
+            )
+
+        return {
+            gc_edge_names[edge] for edge in path
+            if gc_edge_names[edge] in open_names and not has_closed_line(edge[0], edge[1])
+        }
 
     @classmethod
     def _single_reconnection_path(
@@ -728,11 +782,20 @@ class NullFlowGraphMixin:
         self,
         prepared: Dict[str, Any],
         paths_of_interest: List[Any],
+        g_c: Optional[nx.MultiDiGraph] = None,
+        loop_lines: Optional[Dict[str, Set[str]]] = None,
     ) -> Tuple[Set[Any], Set[Any]]:
-        """Greedy dedupe: attribute each edge name to the first (shortest) path that uses it."""
+        """Greedy dedupe: attribute each edge name to the first (shortest) path that uses it.
+
+        A path is kept when it brings a new open line. For each kept
+        reconnectable path, ``loop_lines`` (when given, with the ``g_c`` the
+        paths run in) maps the name of every line along it, new or not, to the
+        open lines it was kept for — see :meth:`_map_loop_lines`.
+        """
         gc_edge_names_dict = prepared["g_c_edge_names_dict"]
         edge_names_of_interest = prepared["edge_names_of_interest"]
         non_reconnectable_edges_names = prepared["non_reconnectable_edges_names"]
+        open_names = self._open_line_names(prepared)
 
         edge_names_already_found: Set[str] = set()
         edges_to_keep_reconnectable: List[Any] = []
@@ -752,6 +815,30 @@ class NullFlowGraphMixin:
                 edges_to_keep_non_reconnectable += fresh_edges
             else:
                 edges_to_keep_reconnectable += fresh_edges
+                if loop_lines is not None:
+                    self._map_loop_lines(
+                        loop_lines, g_c, gc_edge_names_dict, open_names, path,
+                        fresh_edge_names & edge_names_of_interest)
             edge_names_already_found |= fresh_edge_names
 
         return set(edges_to_keep_reconnectable), set(edges_to_keep_non_reconnectable)
+
+    @classmethod
+    def _map_loop_lines(
+        cls,
+        loop_lines: Dict[str, Set[str]],
+        g_c: nx.MultiDiGraph,
+        gc_edge_names: Dict[Any, str],
+        open_names: Set[str],
+        path: List[Any],
+        brought: Set[str],
+    ) -> None:
+        """Map the name of every line of ``path`` to the open lines it was kept for.
+
+        Those cutting it: reconnecting them makes the path a loop. When none
+        does (each open line of the path runs beside a line in service), the
+        open lines it ``brought`` to the greedy dedupe.
+        """
+        lines = cls._cutting_lines(g_c, gc_edge_names, open_names, path) or brought
+        for edge in path:
+            loop_lines.setdefault(gc_edge_names[edge], set()).update(lines)

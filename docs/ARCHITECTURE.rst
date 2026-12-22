@@ -150,7 +150,10 @@ Two mixins fold onto ``OverFlowGraph``:
   open lines through one open line at a time over lines in service, within the
   same length budget, so each kept line closes a loop on its own; a path none
   of whose lines can be re-routed is kept as is. ``False`` restores the
-  historical paths.
+  historical paths. Each line of a kept reconnectable path is tagged
+  ``reconnection_loops`` (``RECONNECTION_LOOPS_ATTR``): the open line(s) whose
+  reconnection makes the path a loop, space-separated. The viewer highlights
+  a whole loop from it when one of its lines is clicked.
 * :class:`~alphaDeesp.core.graphs.graph_consolidation.GraphConsolidationMixin` —
   disambiguates the raw graph (recolouring / reversing edges) so the structured
   analysis is stable.
@@ -174,8 +177,9 @@ Interactive HTML viewer
 =======================
 
 ``core/interactive_html/`` builds a self-contained interactive viewer around a
-Graphviz-rendered SVG (pan/zoom, hover, click-to-highlight, search, semantic
-layer toggles). It is a package: the CSS/JS/HTML skeleton are externalised under
+Graphviz-rendered SVG (pan/zoom, hover, click-to-highlight — a node's
+neighbourhood, or the reconnection loop of a null-flow line —, search,
+semantic layer toggles). It is a package: the CSS/JS/HTML skeleton are externalised under
 ``assets/`` and reassembled at runtime by ``template.html_template()`` — edit the
 ``.css`` / ``.js`` assets directly. The viewer reads the semantic flags
 (``is_overload`` …) rather than reinterpreting colours, which is why those flags

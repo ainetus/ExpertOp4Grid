@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **34-minute stall on a contingency with many loop paths.**
+  `Structured_Overload_Distribution_Graph.get_dispatch_edges_nodes` now reads
+  the loop paths in a single pass.
+  - **The problem.** It joined the paths with `sum(paths, [])`, which copies
+    the list so far for each path, so its time grew with the square of their
+    number. `sum` never releases the interpreter either: a server that calls
+    it answers nothing until it ends.
+  - **The case.** `find_loops` lists every simple path between two hubs. On a
+    European 380/400 kV grid (contingency `way_178441344-400`), that makes
+    175,609 paths over 46 nodes. expert_op4grid_recommender's overflow graph
+    took 34 minutes there, nearly all of it in this call. It now takes 3.3 s.
+  - **Unchanged.** Same nodes in the same order, same lines. The overflow
+    graphs of 27 contingencies over five grids are identical.
+
 ## [0.3.6] - 2026-12-22
 
 Each line of a null-flow path now names the loop its reconnection closes

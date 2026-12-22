@@ -245,6 +245,8 @@ Python binding). On Debian/Ubuntu: `apt-get install graphviz`.
   beyond any small bound — pass an int only where enumeration is a problem.
   Consolidation path enumeration has an analogous opt-in
   `DEFAULT_CONSOLIDATION_PATH_CUTOFF` (also `None`).
+- Unbounded, `find_loops` can return over 100,000 paths that name a few dozen
+  nodes. Read them in a single pass, and only once: never `sum(paths, [])`.
 - `OverFlowGraph` copies the caller's DataFrame in `__init__` (it never
   mutates the frame you pass in).
 

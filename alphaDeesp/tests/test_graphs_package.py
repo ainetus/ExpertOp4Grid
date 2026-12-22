@@ -412,6 +412,58 @@ class TestStructuredOverloadDistributionGraphNoLoops:
         assert nodes == []
 
 
+def _make_ladder_overload_input(n_stages):
+    """Constrained path A → B → C → D with ``2 ** n_stages`` coral loops.
+
+    Each stage offers two ways to the next one, so the loops share their
+    nodes. ``Z`` hangs on a coral line that is on no loop::
+
+        A ─┬─► L0 ─┬─► S0 ─┬─► L1 ─┬─► S1 ... ─► D        A ─► Z
+           └─► R0 ─┘       └─► R1 ─┘
+    """
+    g = _make_loopless_overload_input()
+    stages = ["A"] + [f"S{i}" for i in range(n_stages - 1)] + ["D"]
+    for i, (start, end) in enumerate(zip(stages, stages[1:])):
+        for way in (f"L{i}", f"R{i}"):
+            g.add_edge(start, way, color="coral", capacity=1.0, name=f"line_{start}_{way}")
+            g.add_edge(way, end, color="coral", capacity=1.0, name=f"line_{way}_{end}")
+    g.add_edge("A", "Z", color="coral", capacity=1.0, name="line_A_Z")
+    return g
+
+
+class TestDispatchNodesOfManyLoops:
+    """Regression: one contingency of a European 380/400 kV grid has 175,609
+    loop paths, over 46 nodes. ``get_dispatch_edges_nodes`` joined them with
+    ``sum(paths, [])``, which copies the list so far for each path: the call
+    took 34 minutes."""
+
+    def test_nodes_and_lines_shared_by_the_loops_are_listed_once(self):
+        sg = Structured_Overload_Distribution_Graph(_make_ladder_overload_input(5))
+        assert len(sg.get_loops()) == 2 ** 5
+
+        lines, nodes = sg.get_dispatch_edges_nodes()
+
+        ways = [f"{side}{i}" for side in "LR" for i in range(5)]
+        assert sorted(nodes) == sorted(["A", "S0", "S1", "S2", "S3", "D"] + ways)
+        assert len(lines) == len(set(lines)) == 4 * 5
+        assert "line_A_Z" not in lines
+
+    def test_the_list_of_nodes_is_not_copied_for_each_loop(self):
+        copied = []
+
+        class LoopPath(list):
+            def __radd__(self, nodes_so_far):  # ``nodes_so_far + path``
+                copied.append(len(nodes_so_far))
+                return NotImplemented  # then the usual concatenation
+
+        sg = Structured_Overload_Distribution_Graph(_make_ladder_overload_input(5))
+        expected = sg.get_dispatch_edges_nodes()
+        sg.red_loops = sg.get_loops().assign(Path=lambda loops: loops.Path.map(LoopPath))
+
+        assert sg.get_dispatch_edges_nodes() == expected
+        assert copied == []
+
+
 # ---------------------------------------------------------------------------
 # Behavioural coverage — shortest_path_mandatory_and_promoted
 # ---------------------------------------------------------------------------

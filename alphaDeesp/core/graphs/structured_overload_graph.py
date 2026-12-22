@@ -4,6 +4,7 @@ loop paths and hubs from a raw overflow graph.
 
 import logging
 from functools import cached_property
+from itertools import chain
 from typing import Any, List, Optional, Tuple
 
 import networkx as nx
@@ -407,13 +408,11 @@ class Structured_Overload_Distribution_Graph:
         g_red = self.g_only_red_components
 
         if only_loop_paths:
-            # ``Series.sum()`` on an empty ``Path`` column returns the scalar
-            # 0 (not an empty list), so guard the no-loop case explicitly to
-            # avoid ``set(0)`` -> "int object is not iterable". ``sum(paths,
-            # [])`` concatenates the per-loop node lists and yields [] when
-            # there are no loops.
-            paths = self.red_loops.Path
-            list_nodes_dispatch_path = list(set(sum(paths, []))) if len(paths) else []
+            # Read the loop paths in a single pass (no loop gives an empty list).
+            # A large grid can have over 100,000 of them, which name a few dozen
+            # nodes: ``sum(paths, [])`` copies the list so far for each path,
+            # and took 34 minutes for 175,609 paths.
+            list_nodes_dispatch_path = list(set(chain.from_iterable(self.red_loops.Path)))
         else:
             list_nodes_dispatch_path=list(g_red.nodes)
 

@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.6.post1] - 2026-12-23
+
+A faster overflow graph, the same one from one run to the next, and no more
+34-minute stall on a contingency with many loop paths. Nothing is removed from
+the public API, and the graphs and drawings are those of 0.3.6, but for one
+choice: of two equally short null-flow paths, the one kept is now always the
+same. 518 tests pass locally.
 
 ### Performance
 

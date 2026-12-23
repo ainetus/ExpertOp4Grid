@@ -36,14 +36,18 @@ from alphaDeesp.core.interactive_html.svg import (
     _align_edge_ids_with_svg,
     _inject_svg_data_attrs,
 )
-from alphaDeesp.core.interactive_html.render import build_interactive_html
+from alphaDeesp.core.interactive_html.render import (
+    build_interactive_html,
+    html_from_svg_and_json,
+)
 
-# The public entry point plus the internal helpers that were importable from
+# The public entry points plus the internal helpers that were importable from
 # the former single module (kept for backwards compatibility and referenced by
 # tests). Listing them in ``__all__`` also marks them as intentional re-exports
 # for static analysers.
 __all__ = [
     "build_interactive_html",
+    "html_from_svg_and_json",
     "_build_layer_index",
     "_color_to_layer_key",
     "_decode_title",

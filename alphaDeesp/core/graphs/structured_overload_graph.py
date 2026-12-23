@@ -4,6 +4,7 @@ loop paths and hubs from a raw overflow graph.
 
 import logging
 from functools import cached_property
+from itertools import chain
 from typing import Any, List, Optional, Tuple
 
 import networkx as nx
@@ -11,7 +12,7 @@ import pandas as pd
 import rustworkx as rx
 
 from alphaDeesp.core.graphs.constrained_path import ConstrainedPath
-from alphaDeesp.core.graphs.graph_utils import delete_color_edges
+from alphaDeesp.core.graphs.graph_utils import GraphSnapshot
 from alphaDeesp.core.graphs.null_flow import (
     add_double_edges_null_redispatch,
     remove_unused_added_double_edge,
@@ -72,7 +73,7 @@ class Structured_Overload_Distribution_Graph:
         # snapshot semantics while keeping the views lazy. ``g_init`` itself stays
         # a live reference — ``get_constrained_edges_nodes`` reads names off it and
         # historically saw the live graph, so that alias is deliberately kept.
-        self._g_snapshot = g.copy()
+        self._snapshot = GraphSnapshot(g)
         # Caller-supplied hub seeds influence *loop enumeration* only (see the
         # ``red_loops`` property); the *detected* hubs are exposed via ``hubs`` /
         # ``get_hubs``. Historically this seed was stored in ``self.hubs`` until
@@ -92,14 +93,14 @@ class Structured_Overload_Distribution_Graph:
 
     # ------------------------------------------------------------------
     # Lazy colour-filtered views (pure functions of the construction-time
-    # snapshot; cached). Each removes the *union* of the listed colours in a
-    # single graph copy.
+    # snapshot; cached). Each is built from the edges left once the listed
+    # colours are removed.
     # ------------------------------------------------------------------
 
     @cached_property
     def g_without_pos_edges(self) -> nx.MultiDiGraph:
         """Overflow graph without coral (positive / loop) edges."""
-        return delete_color_edges(self._g_snapshot, "coral")
+        return self._snapshot.without_colors("coral")
 
     @cached_property
     def g_only_blue_components(self) -> nx.MultiDiGraph:
@@ -108,22 +109,22 @@ class Structured_Overload_Distribution_Graph:
         ``dimgray`` (non-reconnectable null-flow lines that we still visualise)
         is removed too: they are not an operational path in the structured path.
         """
-        return delete_color_edges(self._g_snapshot, ("coral", "gray", "dimgray"))
+        return self._snapshot.without_colors(("coral", "gray", "dimgray"))
 
     @cached_property
     def g_without_constrained_edge(self) -> nx.MultiDiGraph:
         """Overflow graph without the black (overloaded) edges."""
-        return delete_color_edges(self._g_snapshot, "black")
+        return self._snapshot.without_colors("black")
 
     @cached_property
     def g_without_gray_and_c_edge(self) -> nx.MultiDiGraph:
         """Only the coloured redispatch edges (drops black / gray / dimgray)."""
-        return delete_color_edges(self._g_snapshot, ("black", "gray", "dimgray"))
+        return self._snapshot.without_colors(("black", "gray", "dimgray"))
 
     @cached_property
     def g_only_red_components(self) -> nx.MultiDiGraph:
         """Only the coral (positive / loop) redispatch edges."""
-        return delete_color_edges(self._g_snapshot, ("black", "gray", "dimgray", "blue"))
+        return self._snapshot.without_colors(("black", "gray", "dimgray", "blue"))
 
     @cached_property
     def red_loops(self) -> pd.DataFrame:
@@ -206,7 +207,8 @@ class Structured_Overload_Distribution_Graph:
         res: list int
             a list of nodes that are detected as hubs
         """
-        g = self.g_without_constrained_edge
+        # The view holds the coral edges alone, not the gray edges of the whole grid.
+        g = self.g_only_red_components
         hubs = []
 
         # ``constrained_path`` is validated eagerly in ``__init__``, so it is
@@ -215,19 +217,13 @@ class Structured_Overload_Distribution_Graph:
 
         # for nodes in aval, if node has RED inputs (ie incoming flows) then it is a hub
         for node in self.constrained_path.n_aval():
-            in_edges = list(g.in_edges(node,keys=True))
-            for e in in_edges:
-                if g.edges[e]["color"] == "coral":
-                    hubs.append(node)
-                    break
+            if node in g and any(color == "coral" for _, _, color in g.in_edges(node, data="color")):
+                hubs.append(node)
 
         # for nodes in amont, if node has RED outputs (ie outgoing flows) then it is a hub
         for node in self.constrained_path.n_amont():
-            out_edges = list(g.out_edges(node,keys=True))
-            for e in out_edges:
-                if g.edges[e]["color"] == "coral":
-                    hubs.append(node)
-                    break
+            if node in g and any(color == "coral" for _, _, color in g.out_edges(node, data="color")):
+                hubs.append(node)
 
         # print("get_hubs = ", hubs)
         return hubs
@@ -407,13 +403,11 @@ class Structured_Overload_Distribution_Graph:
         g_red = self.g_only_red_components
 
         if only_loop_paths:
-            # ``Series.sum()`` on an empty ``Path`` column returns the scalar
-            # 0 (not an empty list), so guard the no-loop case explicitly to
-            # avoid ``set(0)`` -> "int object is not iterable". ``sum(paths,
-            # [])`` concatenates the per-loop node lists and yields [] when
-            # there are no loops.
-            paths = self.red_loops.Path
-            list_nodes_dispatch_path = list(set(sum(paths, []))) if len(paths) else []
+            # Read the loop paths in a single pass (no loop gives an empty list).
+            # A large grid can have over 100,000 of them, which name a few dozen
+            # nodes: ``sum(paths, [])`` copies the list so far for each path,
+            # and took 34 minutes for 175,609 paths.
+            list_nodes_dispatch_path = list(set(chain.from_iterable(self.red_loops.Path)))
         else:
             list_nodes_dispatch_path=list(g_red.nodes)
 

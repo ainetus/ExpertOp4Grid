@@ -382,6 +382,28 @@ class TestStructuredOverloadDistributionGraph:
         loops = [list(p) for p in sg.get_loops()["Path"].tolist()]
         assert ["A", "X", "D"] in loops
 
+    def test_gray_edges_are_not_copied(self, monkeypatch):
+        """Constrained path, loops and hubs copy the coloured edges only: the
+        gray ones are the rest of the grid, thousands of lines on a large one."""
+        g = _make_structured_overload_input()
+        for i in range(200):
+            g.add_edge(f"gray_{i}", f"gray_{i + 1}", color="gray", capacity=0., name=f"line_{i}")
+        added = []
+        add_edge = nx.MultiDiGraph.add_edge
+        monkeypatch.setattr(nx.MultiDiGraph, "add_edge", lambda self, u, v, *args, **attr: (
+            added.append((u, v)), add_edge(self, u, v, *args, **attr))[1])
+
+        sg = Structured_Overload_Distribution_Graph(g)
+        assert set(sg.get_hubs()) == {"A", "D"} and len(sg.get_loops()) == 1
+        assert added and not any(str(u).startswith("gray") for u, _ in added)
+
+    def test_a_node_with_the_overloaded_line_alone_is_no_hub(self):
+        g = nx.MultiDiGraph()
+        g.add_edge(1, 2, color="blue", capacity=-5., name="line_12")
+        g.add_edge(2, 3, color="black", capacity=-10., name="line_23", constrained=True)
+        g.add_edge(1, 4, color="coral", capacity=3., name="line_14")
+        assert Structured_Overload_Distribution_Graph(g).get_hubs() == [1]
+
 
 def _make_loopless_overload_input():
     """Constrained path with NO coral loop path -> ``red_loops`` is empty.
@@ -410,6 +432,58 @@ class TestStructuredOverloadDistributionGraphNoLoops:
         lines, nodes = sg.get_dispatch_edges_nodes(only_loop_paths=True)
         assert lines == []
         assert nodes == []
+
+
+def _make_ladder_overload_input(n_stages):
+    """Constrained path A → B → C → D with ``2 ** n_stages`` coral loops.
+
+    Each stage offers two ways to the next one, so the loops share their
+    nodes. ``Z`` hangs on a coral line that is on no loop::
+
+        A ─┬─► L0 ─┬─► S0 ─┬─► L1 ─┬─► S1 ... ─► D        A ─► Z
+           └─► R0 ─┘       └─► R1 ─┘
+    """
+    g = _make_loopless_overload_input()
+    stages = ["A"] + [f"S{i}" for i in range(n_stages - 1)] + ["D"]
+    for i, (start, end) in enumerate(zip(stages, stages[1:])):
+        for way in (f"L{i}", f"R{i}"):
+            g.add_edge(start, way, color="coral", capacity=1.0, name=f"line_{start}_{way}")
+            g.add_edge(way, end, color="coral", capacity=1.0, name=f"line_{way}_{end}")
+    g.add_edge("A", "Z", color="coral", capacity=1.0, name="line_A_Z")
+    return g
+
+
+class TestDispatchNodesOfManyLoops:
+    """Regression: one contingency of a European 380/400 kV grid has 175,609
+    loop paths, over 46 nodes. ``get_dispatch_edges_nodes`` joined them with
+    ``sum(paths, [])``, which copies the list so far for each path: the call
+    took 34 minutes."""
+
+    def test_nodes_and_lines_shared_by_the_loops_are_listed_once(self):
+        sg = Structured_Overload_Distribution_Graph(_make_ladder_overload_input(5))
+        assert len(sg.get_loops()) == 2 ** 5
+
+        lines, nodes = sg.get_dispatch_edges_nodes()
+
+        ways = [f"{side}{i}" for side in "LR" for i in range(5)]
+        assert sorted(nodes) == sorted(["A", "S0", "S1", "S2", "S3", "D"] + ways)
+        assert len(lines) == len(set(lines)) == 4 * 5
+        assert "line_A_Z" not in lines
+
+    def test_the_list_of_nodes_is_not_copied_for_each_loop(self):
+        copied = []
+
+        class LoopPath(list):
+            def __radd__(self, nodes_so_far):  # ``nodes_so_far + path``
+                copied.append(len(nodes_so_far))
+                return NotImplemented  # then the usual concatenation
+
+        sg = Structured_Overload_Distribution_Graph(_make_ladder_overload_input(5))
+        expected = sg.get_dispatch_edges_nodes()
+        sg.red_loops = sg.get_loops().assign(Path=lambda loops: loops.Path.map(LoopPath))
+
+        assert sg.get_dispatch_edges_nodes() == expected
+        assert copied == []
 
 
 # ---------------------------------------------------------------------------

@@ -6,6 +6,7 @@ enumeration over multiple sources/targets."""
 import pytest
 import networkx as nx
 
+from alphaDeesp.core.graphs.graph_utils import GraphSnapshot
 from alphaDeesp.core.graphsAndPaths import (
     delete_color_edges,
     nodepath_to_edgepath,
@@ -94,6 +95,55 @@ class TestDeleteColorEdges:
         g.add_edge("C", "D", color="gray", name="l3", in_evacuation_antenna="False")
         result = delete_color_edges(g, "gray", keep_flags=("in_evacuation_antenna",))
         assert [name for _, _, name in result.edges(data="name")] == ["l1"]
+
+    @pytest.mark.parametrize("colors", ["gray", ("gray", "black"), "coral", "purple"], ids=str)
+    def test_same_as_removing_the_edges_from_a_copy(self, colors):
+        """Nodes, edges, keys, attributes and their order: the drawing follows it."""
+        g = make_colored_multidigraph()
+        g.graph["name"] = "overflow"
+        g.add_node("isolated", color="gray")
+        g.add_edge("D", "A", key="k", color="blue", capacity=-1., name="line_DA", dir="none")
+
+        expected = g.copy()
+        removed = [(u, v, k) for u, v, k, c in g.edges(keys=True, data="color") if c in colors]
+        expected.remove_edges_from(removed)
+        if removed:
+            expected.remove_nodes_from(list(nx.isolates(expected)))
+
+        result = delete_color_edges(g, colors)
+        assert type(result) is nx.MultiDiGraph and result.graph == g.graph
+        assert list(result.nodes(data=True)) == list(expected.nodes(data=True))
+        assert list(result.edges(keys=True, data=True)) == list(expected.edges(keys=True, data=True))
+        assert list(result.reverse().edges(keys=True)) == list(expected.reverse().edges(keys=True))
+
+    def test_attributes_are_copies(self):
+        g = make_colored_multidigraph()
+        g.nodes["A"]["shape"] = "oval"
+        result = delete_color_edges(g, "gray")
+        result.nodes["A"]["shape"] = "box"
+        result.edges["A", "B", 0]["color"] = "coral"
+        assert g.nodes["A"]["shape"] == "oval" and g.edges["A", "B", 0]["color"] == "blue"
+
+
+class TestGraphSnapshot:
+
+    def test_filters_the_graph_as_it_was(self):
+        g = make_colored_multidigraph()
+        before = g.copy()
+        snapshot = GraphSnapshot(g)
+        g.edges["A", "B", 0]["color"] = "gray"
+        g.remove_edge("C", "D")
+        g.add_edge("D", "E", color="blue", capacity=-1., name="line_DE")
+
+        for colors in ("gray", ("black", "gray"), "coral"):
+            view, expected = snapshot.without_colors(colors), delete_color_edges(before, colors)
+            assert list(view.nodes(data=True)) == list(expected.nodes(data=True))
+            assert list(view.edges(keys=True, data=True)) == list(expected.edges(keys=True, data=True))
+
+    def test_views_are_independent(self):
+        snapshot = GraphSnapshot(make_colored_multidigraph())
+        snapshot.without_colors("gray").edges["A", "B", 0]["color"] = "coral"
+        assert snapshot.without_colors("gray").edges["A", "B", 0]["color"] == "blue"
 
 
 # ──────────────────────────────────────────────────────────────────────

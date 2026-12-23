@@ -1,5 +1,80 @@
 # Changelog
 
+## [0.3.6.post1] - 2026-12-23
+
+A faster overflow graph, the same one from one run to the next, and no more
+34-minute stall on a contingency with many loop paths. Nothing is removed from
+the public API, and the graphs and drawings are those of 0.3.6, but for one
+choice: of two equally short null-flow paths, the one kept is now always the
+same. 518 tests pass locally.
+
+### Performance
+
+The three changes below take 35 to 50 % off expert_op4grid_recommender's
+overflow-graph stage: from 3.7 to 2.2 s on a European grid (7,853 branches),
+from 4.5 to 2.5 s on the MATPOWER grid of France (9,037), from 0.85 to 0.45 s
+on a grid of 1,990 branches.
+
+- **The null-flow step reads the part of the grid it can use.**
+  - **The problem.** `add_relevant_null_flow_lines_all_paths` looks for paths
+    around the coloured graph with four strategies. Each one doubled and copied
+    every line without a report, 98 % of a large grid, then skipped nearly all
+    of what it had copied.
+  - **The change.** It builds only the gray components that hold both an open
+    line to consider and an end of the paths. In those, it keeps the nodes a
+    path of `max_null_flow_path_length` can reach. Without such a component it
+    returns at once. A `capacity_weighted=True` search, whose paths may go any
+    distance and come back, still reads whole components.
+  - **Times.** 1.6 → 0.03 s on the European grid, 1.7 to 2.4 → 0.04 s on the
+    MATPOWER one, 0.4 to 0.5 → 0.05 to 0.12 s on a grid of 2,499 branches.
+- **Filtering by colour copies the edges that stay, and no others.**
+  `delete_color_edges` copied the whole graph, then removed most of it.
+  `Structured_Overload_Distribution_Graph` also started with a full copy: it
+  now lists the nodes and edges (`GraphSnapshot`), and `find_hubs` reads the
+  view without the gray edges. With its hubs and loops, it takes 0.01 to 0.02 s
+  on the European grid instead of 0.17.
+- **One Graphviz run per drawing instead of three.** `Printer.display_geo`
+  laid the same graph out for the PDF, then for the SVG and the JSON of the
+  interactive viewer. One run now writes the three. With a custom layout there
+  are two, as the viewer is pruned (`neato -x`) and the PDF is not. A Graphviz
+  without JSON output still gives the PDF. `build_interactive_html` makes one
+  run too; `html_from_svg_and_json` makes the page from an existing drawing.
+- **Unchanged.** Same graphs, to the order of their edges, and same drawings on
+  28 contingencies over five grids; same recommendations from the analyses that
+  follow. These comparisons were made before the first fix below, with the order
+  of Python's sets fixed.
+
+### Fixed
+
+- **Another graph from one run to the next.** The null-flow step now gives the
+  same graph in every process.
+  - **The problem.** To close a loop through an open line, the step keeps the
+    shortest path, and of two equally short ones the first it reads. It read the
+    ends of the paths from a set of names, and each Python process reads such a
+    set in an order of its own (`PYTHONHASHSEED`).
+  - **The case.** On an RTE grid of 2,499 branches, five of the six
+    contingencies tried gave 2 to 9 different graphs over 12 processes. On two
+    of them expert_op4grid_recommender then proposed other actions: in one run
+    out of two, to reconnect two transformers, which adds 12 to 16 points to
+    the overload. The 18 contingencies tried on four other grids never varied.
+  - **The change.** `detect_edges_to_keep` reads the ends by name: of two
+    equally short paths, it keeps the one whose source, then target, comes
+    first. Each choice is one the former code could make, and nothing changes
+    without such a tie.
+- **34-minute stall on a contingency with many loop paths.**
+  `Structured_Overload_Distribution_Graph.get_dispatch_edges_nodes` now reads
+  the loop paths in a single pass.
+  - **The problem.** It joined the paths with `sum(paths, [])`, which copies
+    the list so far for each path, so its time grew with the square of their
+    number. `sum` never releases the interpreter either: a server that calls
+    it answers nothing until it ends.
+  - **The case.** `find_loops` lists every simple path between two hubs. On a
+    European 380/400 kV grid (contingency `way_178441344-400`), that makes
+    175,609 paths over 46 nodes. expert_op4grid_recommender's overflow graph
+    took 34 minutes there, nearly all of it in this call. It now takes 2 s.
+  - **Unchanged.** Same nodes in the same order, same lines. The overflow
+    graphs of 27 contingencies over five grids are identical.
+
 ## [0.3.6] - 2026-12-22
 
 Each line of a null-flow path now names the loop its reconnection closes
